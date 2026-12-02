@@ -13,3 +13,5 @@ YouTube Studio -> Content -> Shorts -> open the Short -> Edit -> Related video -
 - [ ] https://youtu.be/ng8dym0KUYU -> https://youtu.be/EYhJ6Pf9Jdg (The Blackwood Tapes, Part 2)
 - [ ] https://youtu.be/Xd6xd9QCJdo -> https://youtu.be/EYhJ6Pf9Jdg (The Blackwood Tapes, Part 2)
 - [ ] https://youtu.be/mJjEZpzB4M4 -> https://youtu.be/EYhJ6Pf9Jdg (The Blackwood Tapes, Part 2)
+- [ ] https://youtu.be/ISOQKYuYXyw -> https://youtu.be/Vh7SoNcL5N0 (The Echo Tapes, Part 2)
+- [ ] https://youtu.be/igCujIFXSCI -> https://youtu.be/Vh7SoNcL5N0 (The Echo Tapes, Part 2)

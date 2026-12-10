@@ -3,6 +3,7 @@ Tests for the series show: weekly slots (US Eastern, DST-safe), the continue / e
 the series bible, episode writing (five emotions, jumpscare, 30-second hook, feedback retry), scheduled
 publishing parameters, series-aware metadata, Shorts selection and their end banner.
 """
+from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
 import os
 import shutil
 import tempfile
@@ -216,8 +217,11 @@ class BibleTests(unittest.TestCase):
 
     def test_the_closing_line_tells_viewers_when_the_next_part_arrives(self):
         from src.story_pipeline import build_outro
-        self.assertEqual(build_outro("middle", 2, "Friday night"), "That was part 2. Part 3 arrives Friday night. Subscribe and turn on notifications, so you never miss it.")
-        self.assertIn("where this story ends", build_outro("finale", 5, "x"))
+        out = build_outro("middle", 2, "Friday night", "e2")
+        self.assertIn("Part 3 comes this Friday night", out)
+        for ask in ("Like", "subscribe", "send this"):
+            self.assertIn(ask, out, "the closing asks for the like, the subscribe and the share")
+        self.assertIn("end of the story", build_outro("finale", 5, "x", "e1"))
 
 
 # ---------------------------------------------------------------- episode writing
@@ -225,7 +229,7 @@ def _episode(n_beats=60, tag=True, jumpscare=True, hook=True, words=40):
     beats = []
     cycle = ["fear", "curiosity", "suspense", "excitement", "mystery"]
     for i in range(n_beats):
-        b = {"beat_number": i + 1, "type": "narration", "speaker": "narrator", "text": " ".join(["word"] * words) + ".",
+        b = {"beat_number": i + 1, "type": "narration", "speaker": "narrator", "text": f"Beat{i} " + " ".join(["word"] * words) + ".",
              "visual_description": f"scene {i}", "elements": [cycle[i % 5]] if tag else []}
         if i < 4:
             b["elements"] = ["suspense", "mystery"] if hook else ["excitement"]     # no hook = nothing scary/curious up front

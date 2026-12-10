@@ -8,6 +8,7 @@ The GitHub workflow runs this BEFORE the bot so a broken wiring fails in
 seconds instead of after a 90-minute render. The slow full-render test lives in
 tests/e2e_story_render.py.
 """
+from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
 import json
 import os
 import re
@@ -65,12 +66,12 @@ class StoryWriterTests(unittest.TestCase):
                          ("door slam", "action", "slammed", 3.5))
         self.assertEqual((b[-2]["sfx_kind"], b[-2]["pause_after_sec"]), ("none", 4.0))
         self.assertEqual(b[-1]["pause_after_sec"], 0.0)
-        self.assertEqual(story["thumbnail_text"], "DON'T ANSWER")
+        self.assertEqual(story["thumbnail_text"], "DON'T ANSWER THE")
         self.assertEqual(story["title_long"], "I saw it")
 
     def _valid_story(self):
         beats = [{"beat_number": i, "type": "dialogue" if i % 4 == 0 else "narration",
-                  "speaker": "Sarah" if i % 4 == 0 else "narrator", "text": " ".join(["word"] * 65),
+                  "speaker": "Sarah" if i % 4 == 0 else "narrator", "text": f"Line{i} " + " ".join(f"t{i}x{j}" for j in range(64)),
                   "visual_description": "a diner at night"} for i in range(1, 31)]
         return {"characters": [{"name": "Sarah", "gender": "female"}, {"name": "Tom", "gender": "male"}], "beats": beats}
 

@@ -47,6 +47,8 @@ from src.config import (
     STORY_UNIVERSE_TOWN,
 )
 from src.llm_client import generate_json
+from src.safety_words import safe_text, shorten_title, thumbnail_text
+from src.style_guard import check_style
 from src.series_bible import merged_characters
 
 log = logging.getLogger(__name__)
@@ -104,6 +106,19 @@ watches only 30 seconds is already hooked. Tag those opening beats with at least
 suspense, curiosity, mystery.
 
 =====================================================================
+WRITE LIKE A PERSON, NOT A MODEL
+=====================================================================
+Tell it the way someone tells a true, frightening thing to a friend at 2 AM: plain words, contractions, short sentences with the
+odd long one, concrete American detail (a brand, a street name, a radio station, a menu item, a plate number) instead of
+atmosphere. Show fear through what people DO and notice; never announce an emotion ("she felt terrified"). Dialogue is
+imperfect: people interrupt, trail off, dodge the question. Every beat must add a new fact, a new danger or a new question — no
+filler. Vary how sentences begin (not "The ..." every time). NEVER use these stock phrases or their cousins: "a shiver ran down",
+"little did he know", "the silence was deafening", "blood ran cold", "heart pounded", "eerie silence", "dark secret",
+"something sinister", "suddenly" (at most twice), "the air grew thick", "couldn't shake the feeling".
+Think before you write: fill the "plan" object first (the opening image, the central question, the midpoint reversal, the last
+line, three concrete details that only this story has) and then write the beats so that they deliver that plan.
+{performance_block}
+=====================================================================
 RETENTION MECHANICS
 =====================================================================
 1. OPEN-LOOP STACKING: stack a new unresolved question before the last one resolves.
@@ -115,11 +130,21 @@ RETENTION MECHANICS
 =====================================================================
 TITLE & THUMBNAIL
 =====================================================================
-`title_long`: a specific, first-person, story-flavored hook of AT MOST 70 characters, in plain English,
-no angle brackets — e.g. "I worked the night shift at a lonely gas station." The part number and search
-keywords are added to it automatically — do NOT write "Part 2" yourself.
-`thumbnail_concept`: ONE specific dark, atmospheric visual moment from this part (not a generic dark
-background). `thumbnail_text`: at most 2 short English words to overlay (or "" for none).
+`title_long`: a specific, FIRST-PERSON hook ("I ...", "My ...") of AT MOST 55 characters with the hook inside the first
+40 (phones cut titles there), in plain English, no angle brackets — e.g. "I worked a night shift at a lonely gas
+station." Never poetic ("The Whispering Shadows of Blackwood Manor" is the opposite of what is wanted). Avoid the words
+murder / kill / suicide / dead body / blood / gore in it (use vanished, never came back, the incident, evidence, red stains)
+— the story itself may stay dark. The part number and search keywords are added automatically: do NOT write "Part 2".
+Because the best title formula is found by testing, give FOUR versions of the title in "title_options", one per formula, each
+first-person, at most 55 characters, about THIS part and without spoilers: "rule" (it involves rules or a warning), "discovery"
+(it involves something found: a recording, a photo, a letter), "anomaly" (it involves something that should not be there),
+"confession" (a plain first-person account). Also give THREE different "thumbnail_texts" (2-3 words each), one
+"description_hook" (the first two sentences of the YouTube description: a hook, no spoilers) and one "engagement_question"
+(a single question about the story that viewers will want to answer in the comments, no spoilers).
+`thumbnail_concept`: ONE specific, raw, found-footage-looking moment from this part: e.g. "grainy security camera footage
+at 3 AM, a dark empty hallway, a faint shadowy figure standing in the doorway" — three elements only: a dark background,
+one subject, nothing else. `thumbnail_text`: 2-3 words in capitals that act as a REACTION or a creepy clue to the title
+(e.g. DON'T BREAK #4, IT DIDN'T BLINK) and NEVER repeat a word of the title. Or "" for none.
 
 =====================================================================
 CHARACTERS
@@ -154,9 +179,14 @@ Return ONLY this JSON schema:
   "genre": "{genre}",
   "pillar": "{pillar_key}",
   "title": "short internal title of this part",
-  "title_long": "the hook title (<= 70 chars)",
+  "plan": {{"opening_image": "the first shocking image or line", "central_question": "the question that keeps people watching", "midpoint_reversal": "what changes everything", "last_line": "the final line or image", "concrete_details": ["detail 1", "detail 2", "detail 3"]}},
+  "title_long": "the first-person hook title (<= 55 chars)",
+  "title_options": {{"rule": "...", "discovery": "...", "anomaly": "...", "confession": "..."}},
+  "thumbnail_texts": ["2-3 words", "2-3 words", "2-3 words"],
+  "description_hook": "two sentences, no spoilers",
+  "engagement_question": "one question for the comments",
   "thumbnail_concept": "one specific dark atmospheric visual moment",
-  "thumbnail_text": "1-2 words or empty",
+  "thumbnail_text": "2-3 words that do not repeat the title, or empty",
   "premise": "1-2 sentence premise of THIS part",
   "universe_town": "{universe_town}",
   "recurring_character_used": "name if a recurring cast member appears, else empty string",{series_schema}
@@ -386,7 +416,8 @@ def _repair_structure(story: dict) -> None:
         narration (the line is still spoken, by the narrator)
       * a leading "Name:" prefix is stripped from dialogue text
       * a missing visual_description is built from the beat's own text
-      * over-long narration beats are split at sentence boundaries (see _split_long_beats)
+      * every beat gets a scene_id (the model's own beat); over-long narration beats are split at sentence
+        boundaries (see _split_long_beats) and the pieces share that scene_id — and so, mostly, one image
       * beats are renumbered 1..N"""
     characters = [c for c in story.get("characters", []) if isinstance(c, dict) and _clean(c.get("name"))]
     for c in characters:
@@ -424,6 +455,8 @@ def _repair_structure(story: dict) -> None:
             b["visual_description"] = f"a cinematic scene: {b['text'][:160]}"
         b.setdefault("emotion", "tension")
         kept.append(b)
+    for n, b in enumerate(kept, start=1):
+        b["scene_id"] = n          # the model's own beats are the SCENES: pieces split off one keep its scene_id
     kept = _split_long_beats(kept)
     for n, b in enumerate(kept, start=1):
         b["beat_number"] = n
@@ -470,6 +503,33 @@ def _normalize_series(story: dict, mode: str) -> None:
     story["series"] = series
 
 
+TITLE_FORMULAS = ("rule", "discovery", "anomaly", "confession")
+_DEFAULT_QUESTIONS = {
+    "horror": "Would you have opened that door? Tell me what you would have done.",
+    "crime": "Who do you think is lying here? Tell me in the comments.",
+    "thriller": "What would you have done in that situation? Tell me in the comments.",
+    "suspense": "At what moment did you know something was wrong? Tell me in the comments.",
+    "mystery": "What's your theory? Tell me what you think really happened.",
+}
+
+
+def _normalize_packaging(story: dict) -> None:
+    """Everything the packaging experiments need, guaranteed present and clean: one title per formula (monetization-safe,
+    phone-length), up to three thumbnail texts, a description hook, an engagement question and the writer's plan. A model
+    that skips any of it degrades to the single title it did give — never to a crash."""
+    base = story["title_long"]
+    opts = story.get("title_options") if isinstance(story.get("title_options"), dict) else {}
+    story["title_options"] = {f: shorten_title(safe_text(_clean(opts.get(f)))) or base for f in TITLE_FORMULAS}
+    raw = story.get("thumbnail_texts") if isinstance(story.get("thumbnail_texts"), list) else []
+    texts = list(dict.fromkeys(_clean(t).upper() for t in raw if _clean(t)))[:3]
+    story["thumbnail_texts"] = texts or [_clean(story.get("thumbnail_text")).upper()]
+    first_sentence = (re.split(r"(?<=[.!?])\s", _clean(story.get("description")), 1) or [""])[0]
+    story["description_hook"] = _clean(story.get("description_hook")) or first_sentence
+    story["engagement_question"] = _clean(story.get("engagement_question")) or _DEFAULT_QUESTIONS.get(story.get("genre", ""), _DEFAULT_QUESTIONS["horror"])
+    plan = story.get("plan")
+    story["plan"] = plan if isinstance(plan, dict) else {}
+
+
 def _normalize_story(story: dict) -> None:
     """Repair structure, then fill / clamp the audio-direction and emotion fields in place so a slightly
     sloppy LLM answer never costs a retry. Genuinely unusable stories are still rejected by _validate_story."""
@@ -501,9 +561,11 @@ def _normalize_story(story: dict) -> None:
         beat["pause_after_sec"] = 0.0 if pause < 2.0 else min(pause, STORY_MAX_PAUSE_SEC)
 
     _normalize_elements(story)
-    text = _clean(story.get("thumbnail_text")).upper()
-    story["thumbnail_text"] = " ".join(text.split()[:2])[:24]
-    story["title_long"] = _clean(story.get("title_long")) or _clean(story.get("title"))
+    # Packaging rules: a phone-length title with monetization-safe wording, and thumbnail text that adds to the title
+    # instead of repeating it (see src/safety_words.py).
+    story["title_long"] = shorten_title(safe_text(_clean(story.get("title_long")) or _clean(story.get("title"))))
+    _normalize_packaging(story)
+    story["thumbnail_text"] = thumbnail_text(_clean(story.get("thumbnail_text")), story["title_long"], str(story.get("title", "")))
 
 
 def _validate_story(story: dict, *, require_elements: bool = False, require_series: bool = False) -> None:
@@ -539,7 +601,7 @@ def _validate_story(story: dict, *, require_elements: bool = False, require_seri
     story["_computed_word_count"] = total_words
 
     if require_elements:
-        problem = check_elements(beats)
+        problem = check_elements(beats) or check_style(beats)
         if problem:
             raise ValueError(problem)
     if require_series and not (story.get("series") or {}).get("title"):
@@ -578,6 +640,7 @@ def write_story(
     mode: str = "opening",
     planned_parts: int = 0,
     max_retries: int = 2,
+    brief: str = "",
 ) -> dict:
     """Write one episode.
 
@@ -639,6 +702,8 @@ def write_story(
         premise_instruction=premise_instruction,
         research_block=_research_block(research),
         series_block=_series_block(mode, part_no, series, planned_parts or (series or {}).get("planned_parts", 0)),
+        performance_block=(f"\n=====================================================================\nWHAT THE AUDIENCE DID WITH RECENT PARTS "
+                           f"(let it change how you write)\n=====================================================================\n{brief}\n") if brief else "",
         locale_note=STORY_LOCALE_NOTE,
         universe_town=STORY_UNIVERSE_TOWN,
         recurring_character_instruction=recurring_character_instruction,

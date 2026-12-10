@@ -66,12 +66,15 @@ from src.database import (
     set_playlist,
     update_series,
 )
+from src.packaging import choose_packaging, story_meta, thumb_text_for, title_for
 from src.platform_metadata import build_long_posts, build_short_posts
 from src.series_bible import new_bible, updated_bible
 from src.series_planner import plan_for_slot
 from src.story_pipeline import build_story_video
 from src.story_shorts import build_story_shorts
 from src.story_thumbnail import build_story_thumbnail
+from src.strategy import performance_brief
+from src.topic_ideas import pick_premise
 from src.topic_research import research_niche
 from src.youtube_uploader import add_to_playlist, append_to_description, ensure_playlist, upload_thumbnail, upload_video
 
@@ -233,10 +236,27 @@ def run_build(force: bool = False) -> int:
     step("Niche research")
     research = _research(genre)
 
+    # A NEW story gets its premise from the 70/20/10 demand mix (evergreen tropes / live US demand / seasonal); STORY_PREMISE
+    # overrides it. A continuation never picks a topic — its bible decides.
+    premise = os.getenv("STORY_PREMISE", "")
+    topic = None
+    if series is None and not premise:
+        topic = _safe("Topic selection", pick_premise, genre, research)
+        if topic:
+            premise = topic["premise"]
+            log.info("Topic [%s]: %s", topic["source"], topic["signal"])
+
+    # What the channel has learned so far: the packaging experiments to run on this video and what to tell the writer.
+    variants = _safe("Packaging choice", choose_packaging, research) or {
+        "title_formula": "confession", "thumb_style": "cctv", "desc_variant": "hook", "tag_strategy": "mix", "cta_variant": "e0"}
+    brief = _safe("Performance brief", performance_brief) or ""
+    log.info("Packaging for this video: %s", variants)
+
     step("Episode: story + voices + images + video + audio layering")
     result = build_story_video(
-        None if series else genre, premise=os.getenv("STORY_PREMISE", ""), research=research,
-        series=series, part_no=part_no, mode=mode, planned_parts=plan.planned_parts, next_label=next_when)
+        None if series else genre, premise=premise, research=research,
+        series=series, part_no=part_no, mode=mode, planned_parts=plan.planned_parts, next_label=next_when,
+        brief=brief, cta_variant=variants["cta_variant"])
     story, assets, long_path = result["story"], result["assets"], result["long_video_path"]
     series_title = series["title"] if series else story["series"]["title"]
     meta_series = {"title": series_title}
@@ -249,10 +269,13 @@ def run_build(force: bool = False) -> int:
     playlist_url = f"https://www.youtube.com/playlist?list={playlist_id}" if playlist_id else None
     previous = episodes_for_series(series["id"]) if series else []
     prev_id = previous[-1]["video_id"] if previous else None
-    thumb = build_story_thumbnail(story)
-    long_posts = build_long_posts(story, research, series=meta_series, part_no=part_no, mode=mode,
-                                  prev_url=f"https://youtu.be/{prev_id}" if prev_id else None,
-                                  playlist_url=playlist_url, next_label=next_label)
+    chosen_title = title_for(story, variants["title_formula"])
+    thumb_text = thumb_text_for(story, chosen_title)
+    thumb = build_story_thumbnail(story, style=variants["thumb_style"], text=thumb_text)
+    prev_url = f"https://youtu.be/{prev_id}" if prev_id else None
+    long_posts = build_long_posts(story, research, series=meta_series, part_no=part_no, mode=mode, prev_url=prev_url,
+                                  playlist_url=playlist_url, next_label=next_label, formula=variants["title_formula"],
+                                  desc_variant=variants["desc_variant"], tag_strategy=variants["tag_strategy"])
 
     step("Publish the episode: YouTube")
     yt_long = _publish_youtube(long_path, long_posts["youtube"], review, slot_time)   # raises -> run fails (primary platform)
@@ -275,7 +298,10 @@ def run_build(force: bool = False) -> int:
     record_story_upload(
         yt_long, long_posts["youtube"]["title"], story["pillar"], story.get("recurring_character_used", ""),
         kind="long", genre=genre, series_id=series_id, part_no=part_no, slot_index=slot_index,
-        publish_at=slot_time.isoformat())
+        publish_at=slot_time.isoformat(),
+        packaging={**variants, "thumb_text": thumb_text},
+        meta=story_meta(story, series_title=series_title, part_no=part_no, mode=mode, prev_url=prev_url,
+                        playlist_url=playlist_url, next_label=next_label))
     log.info("YouTube episode: https://youtu.be/%s (goes public %s)", yt_long, "now/private (review)" if review else f"{slot_time:%Y-%m-%d %H:%M} UTC")
     for pid in ([playlist_id] if playlist_id else []) + _channel_playlists(genre):
         _safe("Add to playlist", add_to_playlist, pid, yt_long)
@@ -292,13 +318,15 @@ def run_build(force: bool = False) -> int:
     want = SHORTS_PER_EPISODE_BY_SLOT[slot_index] if slot_index < len(SHORTS_PER_EPISODE_BY_SLOT) else 2
     part_label = "FINAL PART" if finished else f"PART {part_no}"
     # one banner for every platform: "related video" exists only on YouTube, so it points at the channel instead
-    shorts = build_story_shorts(assets, want, cta_text=f"FULL STORY: {part_label} ON YOUTUBE — {CHANNEL_NAME.upper()}")
+    shorts = build_story_shorts(assets, want, cta_text=f"FULL STORY: {part_label} ON YOUTUBE — {CHANNEL_NAME.upper()}",
+                                cta_seed=f"{series_id}|{part_no}", finale=finished, part_no=part_no)
     if not shorts:
         log.error("No Short could be rendered for this episode — the long video is already scheduled")
     short_times = schedule.next_short_slots(slot_time - timedelta(hours=SHORT_LEAD_HOURS), len(shorts), now=now)
     summary = {"series": series_title, "part": part_no, "mode": mode, "genre": genre, "pillar": story["pillar"],
-               "title": long_posts["youtube"]["title"], "youtube_long": yt_long, "facebook_long": fb_long,
-               "goes_public": slot_time.isoformat(), "review_mode": review, "shorts": []}
+               "title": long_posts["youtube"]["title"], "packaging": variants, "youtube_long": yt_long, "facebook_long": fb_long,
+               "goes_public": slot_time.isoformat(), "review_mode": review,
+               "topic": {"source": topic["source"], "signal": topic["signal"]} if topic else None, "shorts": []}
     checklist = []
 
     for k, (short, when) in enumerate(zip(shorts, short_times)):

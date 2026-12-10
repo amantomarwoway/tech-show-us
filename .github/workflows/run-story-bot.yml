@@ -144,13 +144,16 @@ jobs:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}   # optional: empty = the anonymous key
           FREESOUND_API_KEY: ${{ secrets.FREESOUND_API_KEY }}
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_ACCESS_TOKEN: ${{ secrets.FB_ACCESS_TOKEN }}
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          # "1" (default) = everything private/unpublished + Instagram skipped, for you to review.
-          # Set the repo VARIABLE REVIEW_MODE=0 for fully automatic public publishing.
+          # "0" (default here) = fully automatic public publishing. Set the repo VARIABLE REVIEW_MODE=1 for
+          # review mode: everything private/unpublished immediately, nothing scheduled, Instagram skipped.
           REVIEW_MODE: ${{ vars.REVIEW_MODE || '0' }}
         run: python main_story.py ${{ steps.cmd.outputs.command }} ${{ steps.cmd.outputs.force }}
 

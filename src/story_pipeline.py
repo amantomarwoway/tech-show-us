@@ -27,6 +27,20 @@ from src.audio_mixer import build_audio_timeline, mix_story_audio
 from src.caption_builder import build_story_captions
 from src.character_voices import assign_voices, voice_for_beat
 from src.config import (
+    VFX_FLICKER,
+    VFX_JUMPSCARE,
+    VFX_SCENE_FADE,
+    DIALOGUE_ACTION_PITCH,
+    DIALOGUE_ACTION_RATE,
+    DIALOGUE_TENSE_PITCH,
+    DIALOGUE_TENSE_RATE,
+    IMAGE_BUDGET_PER_EPISODE,
+    IMAGE_HOOK_SECONDS,
+    NARRATOR_ACTION_PITCH,
+    NARRATOR_ACTION_RATE,
+    NARRATOR_TENSE_PITCH,
+    NARRATOR_TENSE_RATE,
+    IMAGE_REUSE_MAX_BEATS,
     LONG_HEIGHT,
     LONG_WIDTH,
     OUTPUT_DIR,
@@ -35,6 +49,7 @@ from src.config import (
     STORY_VISUAL_STYLE_SUFFIX,
     TEMP_DIR,
 )
+from src import cta_library
 from src.series_bible import appearance_map
 from src.story_writer import write_story
 from src.tts_engine import get_audio_duration_sec, synthesize_voiceover
@@ -83,7 +98,26 @@ def _to_exact_wav(audio_path: Path, pad_seconds: float = 0.0) -> Path:
     return out
 
 
-def _synthesize_items(beats: list[dict], voice_map: dict) -> list[dict]:
+_TENSE_WORDS = ("dread", "fear", "terror", "tense", "uneas", "suspens", "horror", "creep", "eerie", "ominous", "whisper")
+_ACTION_WORDS = ("panic", "chase", "frantic", "urgent", "rush", "run", "escape", "scream", "desperate")
+
+
+def voice_delivery(beat: dict, is_narration: bool) -> tuple[str, str]:
+    """(rate, pitch) for one beat. A flat read at one speed is what makes synthetic narration tiring over 17 minutes:
+    frightening/tense lines are slower and lower, action and panic faster, everything else the base read (the
+    narrator's own deeper, slower voice; characters' normal one)."""
+    elements = set(beat.get("elements") or [])
+    emotion = str(beat.get("emotion", "")).lower()
+    action = bool(beat.get("jumpscare")) or "excitement" in elements or any(w in emotion for w in _ACTION_WORDS)
+    tense = bool({"fear", "suspense"} & elements) or any(w in emotion for w in _TENSE_WORDS)
+    if action:
+        return (NARRATOR_ACTION_RATE, NARRATOR_ACTION_PITCH) if is_narration else (DIALOGUE_ACTION_RATE, DIALOGUE_ACTION_PITCH)
+    if tense:
+        return (NARRATOR_TENSE_RATE, NARRATOR_TENSE_PITCH) if is_narration else (DIALOGUE_TENSE_RATE, DIALOGUE_TENSE_PITCH)
+    return (STORY_NARRATOR_RATE, STORY_NARRATOR_PITCH) if is_narration else ("+0%", "+0Hz")
+
+
+def _synthesize_items(beats: list[dict], voice_map: dict, prefix: str = "story_beat") -> list[dict]:
     """One dict per beat that could be voiced: {beat, audio, duration, words}.
     Narration gets the deeper/slower narrator read (STORY_NARRATOR_RATE/PITCH);
     character dialogue stays at normal rate/pitch so it sounds like a
@@ -93,8 +127,8 @@ def _synthesize_items(beats: list[dict], voice_map: dict) -> list[dict]:
         voice = voice_for_beat(beat, voice_map)
         is_narration = beat.get("type") == "narration" or beat.get("speaker") == "narrator"
         try:
-            kwargs = {"rate": STORY_NARRATOR_RATE, "pitch": STORY_NARRATOR_PITCH} if is_narration else {}
-            audio = synthesize_voiceover(beat["text"], f"story_beat_{idx}.mp3", voice=voice, **kwargs)
+            rate, pitch = voice_delivery(beat, is_narration)
+            audio = synthesize_voiceover(beat["text"], f"{prefix}_{idx}.mp3", voice=voice, rate=rate, pitch=pitch)
             words = align_words(audio, beat["text"])  # aligned on the original, before padding
             pause = float(beat.get("pause_after_sec") or 0)
             audio = _to_exact_wav(audio, pause if pause >= 2.0 else 0.0)
@@ -129,30 +163,98 @@ def prompt_for_beat(beat: dict, appearances: dict[str, str] | None) -> str:
     return base
 
 
-def build_outro(mode: str, part_no: int, next_label: str) -> str:
-    """The last spoken beat of an episode: tells viewers when the next part arrives (a series only works
-    if people know when to come back) — or, after a finale, asks for the next story."""
-    if mode == "finale":
-        return ("And that is where this story ends. If you want another story like this one, tell us in the "
-                "comments what scares you the most, and subscribe so you never miss what comes next.")
-    when = f" {next_label}" if next_label else " next week"
-    return (f"That was part {part_no}. Part {part_no + 1} arrives{when}. "
-            f"Subscribe and turn on notifications, so you never miss it.")
+def build_outro(mode: str, part_no: int, next_label: str, variant: str = "e0") -> str:
+    """The last spoken beat of an episode — the conversion moment: subscribe, like, share, comment, and when the next part
+    arrives (a series only works if people know when to come back). `variant` (e0..e4) is chosen by the learning loop."""
+    when = f"this {next_label}" if next_label else "next week"
+    return cta_library.end_text(variant, finale=(mode == "finale"), part_no=part_no, when=when)
+
+
+def _cta_beat(prev: dict, text: str, kind: str) -> dict:
+    """A spoken call-to-action beat that borrows the previous beat's picture, music and scene."""
+    return {
+        "beat_number": 0, "type": "narration", "speaker": "narrator", "text": text,
+        "visual_description": prev.get("visual_description", ""), "emotion": "calm", "elements": [], "jumpscare": False,
+        "bgm_keyword": prev.get("bgm_keyword", "dark ambient drone"), "sfx_keyword": "none", "sfx_kind": "none",
+        "sfx_trigger_word": "", "pause_after_sec": 0, "scene_id": prev.get("scene_id"), "cta": kind,
+    }
+
+
+def add_cta_beats(story: dict, *, seed: str) -> dict:
+    """Insert the two mid-video calls to action as spoken narrator beats, always BETWEEN scenes (never inside a scene whose
+    beats were split from one):
+      * OPENING — right after the hook (the first ~4 beats): "stay until the end" gives a reason to keep watching;
+      * MIDDLE  — about 42% in: a short like + comment ask while attention is high.
+    Returns {"opening": text, "middle": text}. The closing CTA is added separately by prepare_story_assets (outro)."""
+    beats = story["beats"]
+    if len(beats) < 12:
+        return {}
+
+    def boundary(start: int) -> int:
+        i = max(1, min(start, len(beats) - 1))
+        while i < len(beats) - 1 and beats[i - 1].get("scene_id") is not None and beats[i - 1].get("scene_id") == beats[i].get("scene_id"):
+            i += 1
+        return i
+
+    texts = {"opening": cta_library.opening_text(seed), "middle": cta_library.middle_text(seed)}
+    mid = boundary(int(len(beats) * 0.42))
+    beats.insert(mid, _cta_beat(beats[mid - 1], texts["middle"], "middle"))      # later position first: indexes stay valid
+    opening = boundary(4)
+    beats.insert(opening, _cta_beat(beats[opening - 1], texts["opening"], "opening"))
+    for n, b in enumerate(beats, start=1):
+        b["beat_number"] = n
+    return texts
+
+
+def image_groups(items: list[dict], max_images: int | None = None, hook_seconds: float | None = None) -> list[list[int]]:
+    """Indices of the items that share one image: consecutive beats of the SAME scene (scene_id), at most
+    IMAGE_REUSE_MAX_BEATS per image. A beat with no scene_id gets an image of its own. FLUX on Cloudflare's free
+    tier is limited to ~57 images a day and Pollinations bills per image, and a 30-second scene does not need a new
+    picture every 10 seconds (the Ken Burns zoom alternates direction on every beat anyway).
+
+    THE HOOK IS EXEMPT: during the first `hook_seconds` every beat gets its own picture (a new angle every few seconds
+    is what holds a viewer in the first minute), and those groups are never merged afterwards.
+
+    With `max_images`, a story that still needs more pictures than the budget (a model that wrote 70 tiny beats, each
+    its own scene) has its NEIGHBOURING groups merged — always the adjacent pair with the fewest beats — until it fits.
+    Beats stay in order and every beat keeps a picture."""
+    hook = IMAGE_HOOK_SECONDS if hook_seconds is None else hook_seconds      # resolved at CALL time (config/tests can override)
+    groups: list[list[int]] = []
+    start, protected = 0.0, 0
+    for i, item in enumerate(items):
+        sid = item["beat"].get("scene_id")
+        last = groups[-1] if groups else None
+        in_hook = start < hook
+        if (not in_hook and last is not None and sid is not None and len(groups) > protected
+                and items[last[0]]["beat"].get("scene_id") == sid and len(last) < IMAGE_REUSE_MAX_BEATS):
+            last.append(i)
+        else:
+            groups.append([i])
+            if in_hook:
+                protected = len(groups)
+        start += float(item.get("duration") or 0)
+    while max_images and len(groups) > max_images and len(groups) - protected >= 2:
+        k = min(range(protected, len(groups) - 1), key=lambda j: len(groups[j]) + len(groups[j + 1]))
+        groups[k] += groups.pop(k + 1)
+    return groups
 
 
 def attach_images(items: list[dict], width: int, height: int, tag: str = "",
-                  appearances: dict[str, str] | None = None) -> list[Path]:
-    """One image per item from that beat's own visual_description (Western-styled, with the looks of the
-    characters in it). A failed image reuses the nearest successful neighbour; only if EVERY image fails
-    does this raise."""
-    paths: list[Path | None] = []
-    for k, item in enumerate(items, start=1):
+                  appearances: dict[str, str] | None = None, max_images: int | None = IMAGE_BUDGET_PER_EPISODE) -> list[Path]:
+    """One image per SCENE (see image_groups), from the scene's first beat's visual_description (Western-styled,
+    with the looks of the characters in it); every beat of the scene gets that image. A failed image reuses the
+    nearest successful neighbour; only if EVERY image fails does this raise."""
+    groups = image_groups(items, max_images)
+    paths: list[Path | None] = [None] * len(items)
+    for k, idxs in enumerate(groups, start=1):
         try:
-            paths.append(generate_scene_image(
-                styled_prompt(prompt_for_beat(item["beat"], appearances)), f"{tag}{k}", width, height))
+            path = generate_scene_image(
+                styled_prompt(prompt_for_beat(items[idxs[0]]["beat"], appearances)), f"{tag}{k}", width, height)
         except Exception as e:
-            log.warning("Image for beat %s failed (%s) — will reuse a neighbouring image", k, e)
-            paths.append(None)
+            log.warning("Image for scene group %s failed (%s) — will reuse a neighbouring image", k, e)
+            continue
+        for i in idxs:
+            paths[i] = path
     if all(p is None for p in paths):
         raise RuntimeError("All beat image generation failed — aborting story build")
     last = next(p for p in paths if p is not None)  # leading gaps use the first good image
@@ -161,6 +263,7 @@ def attach_images(items: list[dict], width: int, height: int, tag: str = "",
             paths[i] = last
         else:
             last = p
+    log.info("%d images for %d beats (one per scene)", len(groups), len(items))
     return paths
 
 
@@ -177,7 +280,7 @@ def prepare_story_assets(story: dict, *, voice_map: dict | None = None, appearan
             "beat_number": len(story["beats"]) + 1, "type": "narration", "speaker": "narrator", "text": outro,
             "visual_description": last["visual_description"], "emotion": "calm", "elements": [], "jumpscare": False,
             "bgm_keyword": last.get("bgm_keyword", "dark ambient drone"), "sfx_keyword": "none", "sfx_kind": "none",
-            "sfx_trigger_word": "", "pause_after_sec": 0, "outro": True,
+            "sfx_trigger_word": "", "pause_after_sec": 0, "outro": True, "cta": "end", "scene_id": last.get("scene_id"),
         })
     log.info("Synthesizing %d beats...", len(story["beats"]))
     items = _synthesize_items(story["beats"], voice_map)
@@ -185,12 +288,34 @@ def prepare_story_assets(story: dict, *, voice_map: dict | None = None, appearan
         raise RuntimeError("No beat could be voiced — aborting story build")
     if len(items) < len(story["beats"]):
         log.warning("%d of %d beats were dropped (voice-over failures)", len(story["beats"]) - len(items), len(story["beats"]))
-    log.info("Generating %d Western-styled beat images...", len(items))
+    log.info("Generating Western-styled scene images for %d beats...", len(items))
     images = attach_images(items, LONG_WIDTH, LONG_HEIGHT, tag="", appearances=appearances)
     for item, image in zip(items, images):
         item["image"] = image
     return {"story": story, "voice_map": voice_map, "appearances": appearances or {},
             "slug": slugify(story.get("title") or story.get("title_long")), "items": items}
+
+
+def build_vfx(items: list[dict]) -> list[dict]:
+    """The visual effect for each beat's clip: a FADE-IN when the picture changes to a new scene, a faint FLICKER on frightening or
+    suspenseful beats, and the full JUMPSCARE treatment (zoom punch, white flash, colour split, shake) on the jumpscare beat, timed
+    to the word the sound effect hits on (else 0.25 s in). Each effect has its own switch in config.py."""
+    out, prev_scene = [], None
+    for i, item in enumerate(items):
+        beat = item["beat"]
+        sid, spec = beat.get("scene_id"), {}
+        if VFX_SCENE_FADE and i > 0 and sid is not None and sid != prev_scene:
+            spec["fade_in"] = True
+        if beat.get("jumpscare"):
+            if VFX_JUMPSCARE:
+                trig = re.sub(r"[^a-z0-9']", "", str(beat.get("sfx_trigger_word") or "").lower())
+                at = next((w["start"] for w in item.get("words") or [] if trig and re.sub(r"[^a-z0-9']", "", str(w["word"]).lower()) == trig), 0.25)
+                spec["jumpscare_at"] = max(0.1, min(float(at), max(float(item.get("duration") or 1) - 0.5, 0.1)))
+        elif VFX_FLICKER and {"fear", "suspense"} & set(beat.get("elements") or []):
+            spec["flicker"] = True
+        out.append(spec)
+        prev_scene = sid
+    return out
 
 
 def render_video(items: list[dict], images: list[Path], width: int, height: int, slug: str,
@@ -210,7 +335,7 @@ def render_video(items: list[dict], images: list[Path], width: int, height: int,
 
     video = build_video(
         images, [it["audio"] for it in items], durations, ass_path,
-        OUTPUT_DIR, width, height, output_slug=slug,
+        OUTPUT_DIR, width, height, output_slug=slug, vfx=build_vfx(items),
     )
     timeline = build_audio_timeline(beats, durations, local_words)
     mixed = video.with_name(f"{slug}_mixed.mp4")
@@ -230,20 +355,25 @@ def render_long_video(assets: dict) -> Path:
 
 def build_story_video(genre: str | None = None, premise: str = "", research: dict | None = None,
                       pillar: str | None = None, *, series: dict | None = None, part_no: int = 1,
-                      mode: str = "opening", planned_parts: int = 0, next_label: str = "") -> dict:
+                      mode: str = "opening", planned_parts: int = 0, next_label: str = "",
+                      brief: str = "", cta_variant: str = "e0") -> dict:
     """One episode, from writing to a finished 15-20 minute video file. Returns
     {"story", "voice_map", "long_video_path", "assets"}; `assets` is what src/story_shorts.py needs to cut
     the Shorts without re-synthesizing. For a continuation pass the series row (its bible supplies the cast,
-    their voices and looks); `next_label` ("Friday night") feeds the closing line."""
+    their voices and looks); `next_label` ("Friday night") feeds the closing line; `brief` is what the audience did with
+    recent parts (src/strategy.py) and changes how the writer writes; `cta_variant` picks the closing call to action."""
     log.info("Writing %s part %d (%s)...", genre or (series or {}).get("genre"), part_no, mode)
     story = write_story(genre, premise, pillar=pillar, research=research, series=series,
-                        part_no=part_no, mode=mode, planned_parts=planned_parts)
+                        part_no=part_no, mode=mode, planned_parts=planned_parts, brief=brief)
     log.info("Story: %r | pillar=%s | %d characters | %d beats",
              story.get("title"), story.get("pillar"), len(story["characters"]), len(story["beats"]))
+    seed = f"{(series or {}).get('id') or story.get('title', '')}|{part_no}"
+    ctas = add_cta_beats(story, seed=seed)
+    story["cta"] = {**ctas, "end_variant": cta_variant}
     bible = (series or {}).get("bible", {})
     assets = prepare_story_assets(
         story, voice_map=bible.get("voice_map"), appearances=appearance_map(bible, story["characters"]),
-        outro=build_outro(mode, part_no, next_label))
+        outro=build_outro(mode, part_no, next_label, cta_variant))
     long_video_path = render_long_video(assets)
     (OUTPUT_DIR / f"{assets['slug']}_story.json").write_text(
         json.dumps(story, ensure_ascii=False, indent=2), encoding="utf-8")

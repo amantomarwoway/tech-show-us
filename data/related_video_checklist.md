@@ -22,3 +22,5 @@ YouTube Studio -> Content -> Shorts -> open the Short -> Edit -> Related video -
 - [ ] https://youtu.be/0tY-9t9xv08 -> https://youtu.be/Ue83KKZxUhc (The Blackwood Tapes, Part 3)
 - [ ] https://youtu.be/PxjefZs5OKM -> https://youtu.be/8wqqmhoDS68 (The Echo Tapes, Part 3)
 - [ ] https://youtu.be/uIkVNhrL2pw -> https://youtu.be/8wqqmhoDS68 (The Echo Tapes, Part 3)
+- [ ] https://youtu.be/o40IFUOBru0 -> https://youtu.be/s2SoZlOeW1o (The Duplicate of Blackwood Pines, Final Part)
+- [ ] https://youtu.be/amlHT4VTl3k -> https://youtu.be/s2SoZlOeW1o (The Duplicate of Blackwood Pines, Final Part)

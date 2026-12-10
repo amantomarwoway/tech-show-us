@@ -6,6 +6,7 @@ duplicate or skipped slots, a story landing on the wrong weekday, daylight-savin
 does not end, a hit that does not extend.
 The simulated run crosses the US daylight-saving change (1 Nov 2026).
 """
+from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
 import contextlib
 import shutil
 import tempfile
@@ -18,7 +19,6 @@ from zoneinfo import ZoneInfo
 
 import main_story
 import src.database as db
-from src import schedule
 from src.config import SHORTS_PER_EPISODE_BY_SLOT
 
 ET = ZoneInfo("America/New_York")
@@ -54,6 +54,7 @@ class ShowSimulation(unittest.TestCase):
             P(mock.patch.object(main_story, name, value))
         P(mock.patch.object(main_story, "datetime", FakeDT))
         P(mock.patch.object(main_story, "research_niche", return_value=None))
+        P(mock.patch.object(main_story, "pick_premise", return_value={"premise": "seed", "source": "evergreen", "signal": "x"}))
         P(mock.patch.object(main_story, "build_story_thumbnail", return_value=None))
         P(mock.patch.object(main_story, "upload_thumbnail")); P(mock.patch.object(main_story, "append_to_description", return_value=True))
         self.n_playlist = 0
@@ -70,7 +71,7 @@ class ShowSimulation(unittest.TestCase):
             self.yt_counter += 1; vid = f"V{self.yt_counter}"; self.uploads.append((vid, kw.get("publish_at"))); return vid
         P(mock.patch.object(main_story, "upload_video", side_effect=upload))
 
-        def build(genre=None, premise="", research=None, pillar=None, *, series=None, part_no=1, mode="opening", planned_parts=0, next_label=""):
+        def build(genre=None, premise="", research=None, pillar=None, *, series=None, part_no=1, mode="opening", planned_parts=0, next_label="", **kw):
             self.builds_this_run += 1
             if mode == "opening":
                 self.opened += 1
@@ -85,7 +86,7 @@ class ShowSimulation(unittest.TestCase):
                     "assets": {"slug": f"s{self.opened}-{part_no}", "voice_map": {"Sarah": "V"}, "items": [], "appearances": {}}}
         P(mock.patch.object(main_story, "build_story_video", side_effect=build))
 
-        def shorts(assets, n=2, cta_text=None):
+        def shorts(assets, n=2, cta_text=None, **kw):
             out = []
             for k in range(n):
                 f = self.tmp / f"sh_{assets['slug']}_{k}.mp4"; f.write_bytes(b"S")

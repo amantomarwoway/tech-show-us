@@ -14,8 +14,10 @@ to the full story (see src/platform_metadata.py).
 import logging
 import re
 
-from src.config import SHORT_HEIGHT, SHORT_MAX_SEC, SHORT_MIN_SEC, SHORT_WIDTH
-from src.story_pipeline import attach_images, render_video
+from src.config import SCENES_DIR, SHORT_HEIGHT, SHORT_MAX_SEC, SHORT_MIN_SEC, SHORT_WIDTH
+from src import cta_library
+from src.story_pipeline import _synthesize_items, render_video
+from src.visual_generator import reframe_image
 
 log = logging.getLogger(__name__)
 
@@ -64,14 +66,15 @@ def _tension(items: list[dict], idxs: list[int], total_beats: int) -> float:
     return score
 
 
-def plan_short_windows(items: list[dict], n: int = 2) -> list[list[int]]:
+def plan_short_windows(items: list[dict], n: int = 2, max_sec: float | None = None) -> list[list[int]]:
     """Indices (into `items`) for each Short. Window 1 starts at beat 0 — the writer is required to
     put the part's biggest hook there. Every further Short is the best-scoring window that does not
     overlap an earlier one. If the story is too short to fit non-overlapping windows, the remaining
     Shorts reuse a mid-story window rather than fail."""
     if not items:
         return []
-    first, _ = _window_from(items, 0, SHORT_MAX_SEC)
+    max_sec = SHORT_MAX_SEC if max_sec is None else max_sec
+    first, _ = _window_from(items, 0, max_sec)
     windows = [first]
     used = set(first)
     while len(windows) < n:
@@ -79,7 +82,7 @@ def plan_short_windows(items: list[dict], n: int = 2) -> list[list[int]]:
         for s in range(len(items)):
             if s in used:
                 continue
-            idxs, total = _window_from(items, s, SHORT_MAX_SEC)
+            idxs, total = _window_from(items, s, max_sec)
             idxs = [i for k, i in enumerate(idxs) if not (set(idxs[: k + 1]) & used)]   # stop at the first used beat
             if not idxs:
                 continue
@@ -90,7 +93,7 @@ def plan_short_windows(items: list[dict], n: int = 2) -> list[list[int]]:
                 best, best_score = idxs, score
         if best is None:  # no room left: allow overlap
             mid = max(1, len(items) // 2)
-            best, _ = _window_from(items, mid, SHORT_MAX_SEC)
+            best, _ = _window_from(items, mid, max_sec)
         windows.append(best)
         used |= set(best)
     return windows
@@ -103,11 +106,24 @@ def _first_sentence(text: str, limit: int = 110) -> str:
     return sentence[:limit].rstrip()
 
 
-def build_story_short(assets: dict, idxs: list[int], short_no: int, kind: str, cta_text: str | None = None) -> dict:
+def build_story_short(assets: dict, idxs: list[int], short_no: int, kind: str, cta_text: str | None = None,
+                      spoken_cta: str | None = None) -> dict:
     """Render ONE Short. Returns {"path", "hook", "duration", "kind", "beats"}
     where `hook` is the Short's opening line (used for its title/caption)."""
     items = [assets["items"][i] for i in idxs]
-    images = attach_images(items, SHORT_WIDTH, SHORT_HEIGHT, tag=f"s{short_no}_", appearances=assets.get("appearances"))
+    # No new image generation for a Short: its beats already have pictures in the long video. They are re-framed to
+    # 9:16 (from the uncropped originals) — this saves the free image quota and keeps the Short looking like the episode.
+    images = [reframe_image(it["image"], SHORT_WIDTH, SHORT_HEIGHT, SCENES_DIR / f"s{short_no}_{k}.jpg")
+              for k, it in enumerate(items, start=1)]
+    if spoken_cta:
+        # the Short ends with a SPOKEN call to action over the last picture (the on-screen banner alone is easy to miss).
+        # Its own audio files (a distinct prefix) so the long video's beat audio is never overwritten.
+        cta_beat = {"type": "narration", "speaker": "narrator", "text": spoken_cta, "emotion": "calm", "elements": [],
+                    "visual_description": items[-1]["beat"].get("visual_description", ""), "cta": "short", "pause_after_sec": 0}
+        extra = _synthesize_items([cta_beat], assets.get("voice_map") or {}, prefix=f"short{short_no}_cta")
+        if extra:
+            items = items + [{**extra[0], "image": items[-1]["image"]}]
+            images = images + [images[-1]]
     path, _ = render_video(
         items, images, SHORT_WIDTH, SHORT_HEIGHT, f"{assets['slug']}-short{short_no}",
         is_short=True, ass_name=f"story_short{short_no}.ass", end_cta=cta_text,
@@ -120,22 +136,28 @@ def build_story_short(assets: dict, idxs: list[int], short_no: int, kind: str, c
         "hook": _first_sentence(lead["text"]),
         "duration": sum(it["duration"] for it in items),
         "kind": kind,
+        "spoken_cta": spoken_cta,
         "beats": idxs,
     }
 
 
-def build_story_shorts(assets: dict, n: int = 2, cta_text: str | None = None) -> list[dict]:
-    """The Shorts for one episode. `cta_text` is the banner shown at the end of each ("FULL STORY: PART 2 —
-    SEE RELATED VIDEO"). A Short that fails to render is skipped (with an error log) rather than losing
+def build_story_shorts(assets: dict, n: int = 2, cta_text: str | None = None, *, cta_seed: str = "",
+                       finale: bool = False, part_no: int = 1) -> list[dict]:
+    """The Shorts for one episode. `cta_text` is the banner shown at the end of each; with `cta_seed` each Short also ENDS WITH
+    A SPOKEN call to action (follow / full story on the channel / share — rotated). The episode's own calls to action and its
+    closing outro are never cut into a Short. A Short that fails to render is skipped (with an error log) rather than losing
     the others."""
     items = assets["items"]
-    usable = items[:-1] if items and items[-1]["beat"].get("outro") else items   # the closing "Part N+1 arrives..." line is not Short material
-    windows = plan_short_windows(usable, n)
+    pairs = [(i, it) for i, it in enumerate(items) if not (it["beat"].get("outro") or it["beat"].get("cta"))]
+    usable = [it for _, it in pairs]
+    max_sec = SHORT_MAX_SEC - (4.5 if cta_seed else 0)                     # room for the spoken closing line
+    windows = [[pairs[j][0] for j in w] for w in plan_short_windows(usable, n, max_sec)]
     kinds = ["hook", "tension", "tension", "tension"]
     shorts = []
     for k, idxs in enumerate(windows, start=1):
+        spoken = cta_library.short_text(f"{cta_seed}|{k}", finale=finale, part_no=part_no) if cta_seed else None
         try:
-            shorts.append(build_story_short(assets, idxs, k, kinds[min(k, 4) - 1], cta_text))
+            shorts.append(build_story_short(assets, idxs, k, kinds[min(k, 4) - 1], cta_text, spoken))
         except Exception as e:
             log.error("Short %d failed to render: %s", k, e)
     return shorts

@@ -3,6 +3,7 @@ Failure-mode tests: everything that could make a 2-hour CI run fail (or silently
 publish something wrong) is exercised here with injected faults.
 Run: python -m unittest discover -s tests -p "test_*.py"
 """
+from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
 import os
 import random
 import shutil
@@ -98,7 +99,7 @@ class StoryRepairTests(unittest.TestCase):
                  {"type": "dialogue", "speaker": "Stranger", "text": f"You should leave. {self.FILLER}"},
                  {"type": "narration", "text": "   "}, "garbage",
                  {"text": f"The lights died. {self.FILLER}", "visual_description": ""}]
-        beats += [{"type": "narration", "speaker": "narrator", "text": self.FILLER, "visual_description": "x"} for _ in range(20)]
+        beats += [{"type": "narration", "speaker": "narrator", "text": f"Scene{n} " + " ".join(f"s{n}x{j}" for j in range(60)), "visual_description": "x"} for n in range(20)]
         return {"characters": [{"name": "Sheriff Tom Garrett", "gender": "MALE"}, {"name": "Sarah", "gender": "female"}, {"gender": "male"}], "beats": beats}
 
     def test_a_sloppy_but_usable_story_is_repaired_and_accepted(self):

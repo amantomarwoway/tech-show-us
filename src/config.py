@@ -79,6 +79,38 @@ POLLINATIONS_BASE = "https://gen.pollinations.ai/image/"
 # and may answer 402 when the account has no balance — a first real run got 402 on flux.
 POLLINATIONS_MODELS = tuple(m.strip() for m in os.getenv("POLLINATIONS_MODELS", "black-forest-labs/flux.1-schnell,flux").split(",") if m.strip())
 POLLINATIONS_BALANCE_URL = "https://gen.pollinations.ai/account/balance"
+
+# Cloudflare Workers AI — FLUX.1 [schnell] (Apache-2.0 open model) on Cloudflare's free tier: 10,000 neurons/day,
+# no credit card (it resets at 00:00 UTC). One default 1024x1024 image costs ~173 neurons => ~57 images a day, which
+# is why the bot reuses one image for every beat of a scene (IMAGE_REUSE_MAX_BEATS) and cuts its Shorts from the long
+# video's images instead of generating new ones. Needs two secrets: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN
+# (a token with Workers AI permission). Pollinations is tried first (exact aspect ratio, no daily cap) when it has balance.
+CLOUDFLARE_ACCOUNT_ID_ENV = "CLOUDFLARE_ACCOUNT_ID"
+CLOUDFLARE_API_TOKEN_ENV = "CLOUDFLARE_API_TOKEN"
+CLOUDFLARE_IMAGE_MODEL = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
+CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4/accounts"
+CLOUDFLARE_STEPS = 4                # flux-1-schnell: 4 steps is the default and the quality/price sweet spot (max 8)
+CLOUDFLARE_NEURONS_PER_IMAGE = 173  # measured for a default 1024x1024 image; used only for the log line
+CLOUDFLARE_DAILY_NEURONS = 10_000
+CLOUDFLARE_SLEEP_SEC = 1.0
+CLOUDFLARE_TIMEOUT_SEC = 90
+# AI Horde (aihorde.net) — a free, non-profit, community-run cluster of volunteers' GPUs running OPEN Stable Diffusion models.
+# NO signup and NO secret: the anonymous key "0000000000" works (lowest queue priority). Measured in Sept 2026: ~50 s per
+# 512x512 image including the queue; anonymous requests are limited to 580x580, so a 576x576 square is requested and
+# cropped like the Cloudflare one. A free registered key (aihorde.net/register) in AI_HORDE_API_KEY gives better priority.
+AI_HORDE_API_KEY_ENV = "AI_HORDE_API_KEY"
+AI_HORDE_ANON_KEY = "0000000000"
+AI_HORDE_BASE = "https://aihorde.net/api/v2"
+AI_HORDE_SIZE = 576
+AI_HORDE_STEPS = 25
+AI_HORDE_POLL_SEC = 5
+AI_HORDE_MAX_WAIT_SEC = 240          # give up on ONE image after this long in the queue (the request is cancelled)
+AI_HORDE_MAX_TOTAL_SEC = 3000        # ...and stop using the Horde for the run after ~50 minutes of waiting in total
+AI_HORDE_MAX_FAILURES = 3            # ...or after this many failed images in a row
+AI_HORDE_NEGATIVE = "text, watermark, signature, blurry, lowres, deformed, extra fingers, cartoon, anime, illustration"
+IMAGE_REUSE_MAX_BEATS = 3           # at most this many consecutive beats of ONE scene share one image
+IMAGE_BUDGET_PER_EPISODE = 45       # hard cap on generated images per episode (+1 thumbnail): 46 x ~173 = ~8,000 of the
+                                    # 10,000 free Cloudflare neurons a day. Over the cap, neighbouring scenes are merged.
 POLLINATIONS_TIMEOUT_SEC = 90
 PEXELS_API_KEY_ENV = "PEXELS_API_KEY"
 PEXELS_SEARCH_URL = "https://api.pexels.com/v1/search"
@@ -192,9 +224,73 @@ STORY_LOCALE_NOTE = (
 STORY_VISUAL_STYLE_SUFFIX = (
     ", set in the United States: authentic Western (American) people, clothing, "
     "homes, cars, objects and everyday life, American small-town and suburban "
-    "architecture and landscapes, cinematic dark moody lighting, photorealistic, "
-    "no text, no watermark"
+    "architecture and landscapes, cinematic low-key lighting, deep shadows, grainy 35mm film photography, "
+    "desaturated cold blue and amber tones, photorealistic (not anime, not a 3D render, not an illustration), "
+    "medium or wide shot, no extreme close-up of faces, no text, no watermark"
 )
+# One locked look for every image (the model otherwise drifts between anime / 3D / painting) and no face close-ups:
+# generators distort faces and hands most in close-up, and grain + shadow hide the small flaws that remain.
+IMAGE_HOOK_SECONDS = 60             # the first minute changes picture EVERY beat; scenes may share a picture after it
+
+# Thumbnails: three elements only (dark background + one subject + 2-3 words). The visual alternates between the three
+# looks that currently earn clicks; the "CCTV" look gets a REC / timestamp overlay.
+THUMB_STYLES = (
+    ("cctv", "grainy security camera footage at 3 AM, high contrast, night-vision green-black tint, a faint shadowy figure "
+             "that should not be there, dark empty space, eerie, no text"),
+    ("poster", "movie poster composition, lone silhouette against a single light source, dark blue and grey tones with one "
+               "small red-amber accent, eerie, no text"),
+    ("flashlight", "a frightened person's half-lit face in the beam of a flashlight in total darkness, wide eyes, "
+                   "high contrast, eerie, no text"),
+)
+THUMB_REC_OVERLAY = True
+
+# ---------------------------------------------------------------------------
+# The learning loop (src/strategy.py, src/repackage.py): the channel's goals and how aggressively it experiments
+# ---------------------------------------------------------------------------
+GOAL_SUBSCRIBERS = int(os.getenv("GOAL_SUBSCRIBERS", "5000"))
+GOAL_WATCH_HOURS = int(os.getenv("GOAL_WATCH_HOURS", "8000"))      # long-form watch hours (the Partner Programme counts these)
+EXPLORE_RATE = 0.2                  # once every option has data, this share of videos still tries a non-leading option
+CTR_TARGET = 0.05                   # a thumbnail+title pair under this click-through rate gets re-packaged (5% is a healthy floor)
+REPACK_MIN_AGE_DAYS = 3             # judge a video's packaging only after this long...
+REPACK_MAX_AGE_DAYS = 45            # ...and stop touching it after this long
+REPACK_MAX_ATTEMPTS = 3             # new packaging tried at most this many times per video, then the best variant is kept
+REPACK_GAP_DAYS = 3                 # days between two changes (each needs a clean measurement window)
+REPACK_MIN_IMPRESSIONS = 300        # a CTR from fewer impressions than this is noise
+REPACK_MIN_VIEWS_PER_DAY = 20       # with no CTR and no other videos to compare with: under this many views a day after the wait = weak
+REPACK_PER_RUN = 2                  # videos re-packaged per analytics run (each costs ~100 API units + one image)
+AUTO_FIRST_COMMENT = os.getenv("AUTO_FIRST_COMMENT", "1") == "1"   # post one discussion-starting comment on each new long video
+
+# ---------------------------------------------------------------------------
+# Where a NEW story comes from (src/topic_ideas.py): the 70 / 20 / 10 demand mix
+#   70% proven evergreen tropes (safe views and watch time)
+#   20% live demand: what US viewers type into YouTube right now (free Autocomplete) or a video that is beating its own
+#       channel's normal views this week (free channel RSS feeds)
+#   10% US seasonal hooks (winter blizzard / snowed-in cabin in Nov-Feb, summer camp in Jun-Aug ...)
+# The fiction is always ORIGINAL: a search phrase or a competitor's title is only a signal of what people want.
+# ---------------------------------------------------------------------------
+TOPIC_MIX = (0.70, 0.20, 0.10)
+TOPIC_OUTLIER_RATIO = 3.0           # a video this many times its channel's median views counts as an outlier
+TOPIC_OUTLIER_DAYS = 14             # ...if it is this recent
+TOPIC_OUTLIER_MIN_VIEWS = 1000
+TOPIC_MAX_CHANNELS = 12             # channel RSS feeds read per run (each is one small request)
+
+# ---------------------------------------------------------------------------
+# Film look (applied once, in the final video pass): a vignette and a faint handheld breathing on every shot make clean
+# digital AI frames feel like footage and avoid a "slideshow" feel. The sway is free; the vignette is a pre-rendered gradient
+# multiplied onto the frame's luma (ffmpeg's own `vignette` filter cost 2.2x the render time in a measurement; this costs ~+15%).
+# FILM GRAIN IS OFF BY DEFAULT, and the reason is a measurement: on smooth, photo-like frames, ffmpeg's temporal grain
+# (noise=...:allf=t) turned a 2 MB clip into 185 MB (74 Mbit/s) and rendering 2.8x slower — a 17-minute episode would
+# have been ~9 GB. Set FILM_GRAIN=3 (subtle) only if you want it; FINAL_MAXRATE below still caps the file either way.
+# FILM_LOOK=0 switches the whole look off.
+# ---------------------------------------------------------------------------
+FILM_LOOK = os.getenv("FILM_LOOK", "1") == "1"
+FILM_GRAIN = int(os.getenv("FILM_GRAIN", "0"))        # ffmpeg noise strength (alls); 0 = no grain, 2-4 subtle
+VFX_JUMPSCARE = os.getenv("VFX_JUMPSCARE", "1") == "1"   # zoom punch + white flash + colour split + shake on the jumpscare beat
+VFX_FLICKER = os.getenv("VFX_FLICKER", "1") == "1"       # a faint light flicker on frightening / suspenseful beats
+VFX_SCENE_FADE = os.getenv("VFX_SCENE_FADE", "1") == "1" # a short fade-in from black when the picture changes to a new scene
+FILM_VIGNETTE_CORNER = 0.47                           # brightness at the frame corners (1.0 = no vignette), 0.47 = noticeably dark edges
+FINAL_MAXRATE, FINAL_BUFSIZE = "10M", "20M"           # CRF quality, but never more than 10 Mbit/s (~1.3 GB per 17 minutes)
+HANDHELD_SHAKE_PX = 5               # peak sway in pixels of the 2x working canvas; 0 = a perfectly steady camera
 
 # ---------------------------------------------------------------------------
 # Character voices (verified Edge TTS neural voices)
@@ -202,6 +298,15 @@ STORY_VISUAL_STYLE_SUFFIX = (
 STORY_NARRATOR_VOICE = "en-US-ChristopherNeural"   # "Reliable, Authority"
 # Slightly slower + lower for an ominous narrator read. `rate` does most of the
 # work; some edge-tts versions give `pitch` little effect.
+# Delivery changes with the beat (like a real narrator): tense/frightening lines are slower and lower, action/panic
+# lines faster, everything else the base read. Rate/pitch are Edge TTS strings.
+NARRATOR_TENSE_RATE, NARRATOR_TENSE_PITCH = "-15%", "-7Hz"
+NARRATOR_ACTION_RATE, NARRATOR_ACTION_PITCH = "+4%", "-3Hz"
+DIALOGUE_TENSE_RATE, DIALOGUE_TENSE_PITCH = "-7%", "-2Hz"
+DIALOGUE_ACTION_RATE, DIALOGUE_ACTION_PITCH = "+8%", "+1Hz"
+# Voice chain in the final mix (src/audio_mixer.py): sub-bass cut so small TV speakers do not boom, +3 dB of chest
+# warmth at 140 Hz, and a -3 dB shelf above 4.5 kHz that takes the sting out of "s" and "t" in earbuds at night.
+STORY_VOICE_CHAIN = "highpass=f=85,equalizer=f=140:t=q:w=1.2:g=3,highshelf=f=4500:g=-3"
 STORY_NARRATOR_RATE = os.getenv("STORY_NARRATOR_RATE", "-8%")
 STORY_NARRATOR_PITCH = os.getenv("STORY_NARRATOR_PITCH", "-5Hz")
 STORY_MALE_VOICES = (

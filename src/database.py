@@ -63,6 +63,30 @@ CREATE TABLE IF NOT EXISTS schedule_slots (
     minute INTEGER DEFAULT 0
 );
 """
+PACKAGING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS packaging_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id TEXT,
+    applied_at TEXT,
+    attempt INTEGER,                 -- 0 = the original packaging
+    title TEXT,
+    title_formula TEXT,
+    thumb_style TEXT,
+    thumb_text TEXT,
+    metrics_before TEXT,             -- JSON of the window that LED to this change
+    metrics_after TEXT,              -- JSON of the window that followed it
+    outcome TEXT                     -- pending | better | worse | good | restored
+);
+"""
+GOALS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS goal_snapshots (
+    day TEXT PRIMARY KEY,
+    subscribers INTEGER,
+    long_hours REAL,
+    short_hours REAL,
+    views_28d INTEGER
+);
+"""
 HISTORY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS slot_history (
     weekday INTEGER,
@@ -99,6 +123,26 @@ _STORY_MIGRATION_COLUMNS = {
     "part_no": "INTEGER",
     "slot_index": "INTEGER",
     "publish_at": "TEXT",
+    # --- the PACKAGING the video went out with (what the strategy chose) ---
+    "title_formula": "TEXT",         # rule | discovery | anomaly | confession
+    "thumb_style": "TEXT",           # cctv | poster | flashlight
+    "thumb_text": "TEXT",
+    "desc_variant": "TEXT",          # hook | question | teaser
+    "tag_strategy": "TEXT",          # core | specific | mix
+    "cta_variant": "TEXT",           # which spoken calls-to-action were used
+    # --- the RESULTS (filled by the analytics job) ---
+    "ret_hook": "REAL",              # share still watching at ~30 s
+    "ret_mid": "REAL",               # ... at the 50% mark
+    "ret_end": "REAL",               # ... at the 95% mark
+    "drop_at": "REAL",               # where (0-1 of the video) the biggest drop happens
+    "subs_gained": "INTEGER",
+    "watch_minutes": "REAL",
+    "impressions": "INTEGER",
+    "search_share": "REAL",          # share of views that came from YouTube search
+    "meta": "TEXT",                  # JSON: everything needed to re-package the video later
+    "comment_posted": "INTEGER DEFAULT 0",
+    "repack_attempts": "INTEGER DEFAULT 0",
+    "last_repack_at": "TEXT",
 }
 
 
@@ -126,7 +170,7 @@ def _now_iso() -> str:
 
 def init_db() -> None:
     with get_conn() as conn:
-        for schema in (STORY_SCHEMA, SERIES_SCHEMA, SLOTS_SCHEMA, HISTORY_SCHEMA, PLAYLISTS_SCHEMA, QUEUE_SCHEMA):
+        for schema in (STORY_SCHEMA, SERIES_SCHEMA, SLOTS_SCHEMA, HISTORY_SCHEMA, PLAYLISTS_SCHEMA, PACKAGING_SCHEMA, GOALS_SCHEMA, QUEUE_SCHEMA):
             conn.execute(schema)
         _migrate_story(conn)
         if not conn.execute("SELECT 1 FROM schedule_slots LIMIT 1").fetchone():
@@ -237,7 +281,7 @@ def record_story_upload(
     video_id: str, title: str, pillar: str, recurring_character_used: str = "",
     *, kind: str = "long", parent_video_id: str | None = None, genre: str | None = None,
     series_id: int | None = None, part_no: int | None = None, slot_index: int | None = None,
-    publish_at: str | None = None,
+    publish_at: str | None = None, packaging: dict | None = None, meta: dict | None = None,
 ) -> None:
     """Call once per uploaded video (long or short). The analytics sync later fills in real
     retention/CTR; pattern_analytics learns from the LONG ones; the series planner reads them."""
@@ -259,6 +303,8 @@ def record_story_upload(
             (video_id, title, pillar, recurring_character_used, _now_iso(), kind, parent_video_id, genre,
              series_id, part_no, slot_index, publish_at),
         )
+    if packaging or meta:
+        update_video_fields(video_id, **{k: v for k, v in (packaging or {}).items() if k in _VIDEO_FIELDS}, meta=meta)
 
 
 def update_story_performance(
@@ -370,6 +416,121 @@ def get_story_videos_for_stats(min_age_hours: float = 48, max_age_days: int = 90
         if min_age_hours <= age_h <= max_age_days * 24:
             out.append(r)
     return out
+
+
+# ---------------------------------------------------------------------------
+# packaging, results, history, goals (the learning loop's memory)
+# ---------------------------------------------------------------------------
+_VIDEO_FIELDS = {
+    "title", "title_formula", "thumb_style", "thumb_text", "desc_variant", "tag_strategy", "cta_variant", "ret_hook", "ret_mid",
+    "ret_end", "drop_at", "subs_gained", "watch_minutes", "impressions", "search_share", "meta", "comment_posted",
+    "repack_attempts", "last_repack_at", "ctr", "views", "avg_view_percentage", "publish_at",
+}
+
+
+def update_video_fields(video_id: str, **fields) -> None:
+    """Set any of the packaging / result columns of one video (None values are skipped; `meta` may be a dict)."""
+    bad = set(fields) - _VIDEO_FIELDS
+    if bad:
+        raise ValueError(f"Unknown video fields: {sorted(bad)}")
+    fields = {k: v for k, v in fields.items() if v is not None}
+    if "meta" in fields and not isinstance(fields["meta"], str):
+        fields["meta"] = json.dumps(fields["meta"])
+    if not fields:
+        return
+    with get_conn() as conn:
+        conn.execute(f"UPDATE story_videos SET {', '.join(f'{k} = ?' for k in fields)} WHERE video_id = ?", [*fields.values(), video_id])
+
+
+def _video_row(row) -> dict | None:
+    if row is None:
+        return None
+    d = dict(row)
+    try:
+        d["meta"] = json.loads(d["meta"]) if d.get("meta") else {}
+    except ValueError:
+        d["meta"] = {}
+    return d
+
+
+def get_video(video_id: str) -> dict | None:
+    with get_conn() as conn:
+        return _video_row(conn.execute("SELECT * FROM story_videos WHERE video_id = ?", (video_id,)).fetchone())
+
+
+def videos_by_variant(dimension: str) -> list[dict]:
+    """Every LONG video that was published with a value for packaging `dimension` (title_formula, thumb_style, ...)."""
+    if dimension not in {"title_formula", "thumb_style", "desc_variant", "tag_strategy", "cta_variant"}:
+        raise ValueError(f"Unknown packaging dimension {dimension!r}")
+    with get_conn() as conn:
+        rows = conn.execute(f"SELECT * FROM story_videos WHERE COALESCE(kind,'long') = 'long' AND {dimension} IS NOT NULL").fetchall()
+    return [_video_row(r) for r in rows]
+
+
+def long_videos(min_age_days: float = 0, max_age_days: float = 100000, now: datetime | None = None) -> list[dict]:
+    """Long videos whose age (from when they went public) is inside the window, oldest first."""
+    now = now or datetime.now(timezone.utc)
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM story_videos WHERE COALESCE(kind,'long') = 'long'").fetchall()
+    out = []
+    for r in rows:
+        try:
+            age = (now - datetime.fromisoformat(r["publish_at"] or r["uploaded_at"])).total_seconds() / 86400
+        except (TypeError, ValueError):
+            continue
+        if min_age_days <= age <= max_age_days:
+            out.append(_video_row(r))
+    return sorted(out, key=lambda v: v["publish_at"] or v["uploaded_at"] or "")
+
+
+def add_packaging_history(video_id: str, attempt: int, title: str, title_formula: str | None, thumb_style: str | None,
+                          thumb_text: str | None, metrics_before: dict | None = None, outcome: str = "pending",
+                          applied_at: str | None = None) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO packaging_history (video_id, applied_at, attempt, title, title_formula, thumb_style, thumb_text, metrics_before, outcome) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (video_id, applied_at or _now_iso(), attempt, title, title_formula, thumb_style, thumb_text, json.dumps(metrics_before or {}), outcome))
+        return cur.lastrowid
+
+
+def update_packaging_history(history_id: int, *, metrics_after: dict | None = None, outcome: str | None = None) -> None:
+    sets, vals = [], []
+    if metrics_after is not None:
+        sets.append("metrics_after = ?"); vals.append(json.dumps(metrics_after))
+    if outcome is not None:
+        sets.append("outcome = ?"); vals.append(outcome)
+    if sets:
+        with get_conn() as conn:
+            conn.execute(f"UPDATE packaging_history SET {', '.join(sets)} WHERE id = ?", [*vals, history_id])
+
+
+def history_for(video_id: str) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM packaging_history WHERE video_id = ? ORDER BY attempt, id", (video_id,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        for k in ("metrics_before", "metrics_after"):
+            try:
+                d[k] = json.loads(d[k]) if d.get(k) else {}
+            except ValueError:
+                d[k] = {}
+        out.append(d)
+    return out
+
+
+def save_goal_snapshot(day: str, subscribers: int | None, long_hours: float | None, short_hours: float | None, views_28d: int | None) -> None:
+    with get_conn() as conn:
+        conn.execute("INSERT INTO goal_snapshots VALUES (?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET subscribers=excluded.subscribers, "
+                     "long_hours=excluded.long_hours, short_hours=excluded.short_hours, views_28d=excluded.views_28d",
+                     (day, subscribers, long_hours, short_hours, views_28d))
+
+
+def latest_goal_snapshot() -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM goal_snapshots ORDER BY day DESC LIMIT 1").fetchone()
+    return dict(row) if row else None
 
 
 # ---------------------------------------------------------------------------

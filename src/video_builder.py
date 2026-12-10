@@ -180,13 +180,12 @@ def build_video(
               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(final)]
     if FILM_LOOK:
         # vignette (+ grain, if enabled) BEFORE the captions so the words stay clean. The gradient only darkens luma
-        # (chroma opacity 0), so colours keep their hue.
+        # (chroma opacity 0), so colours keep their hue. Vignette PNG is full-range (centre = 255), so multiply leaves
+        # the centre untouched, no LUT compensation needed.
         grain = f"noise=alls={FILM_GRAIN}:allf=t," if FILM_GRAIN > 0 else ""
         fc = (f"[2:v]format=yuv420p[vg];[0:v]{grade}format=yuv420p[base];"
               f"[base][vg]blend=c0_mode=multiply:c1_opacity=0:c2_opacity=0:shortest=1[mul];"
-              # video luma is limited-range (white = 235, not 255), so "white" in the gradient would dim the CENTRE by 8%;
-              # this 256-entry lookup table (cheap) puts it back
-              f"[mul]lutyuv=y=clip(val*{255 / 235:.4f}\\,16\\,235)[lit];[lit]{grain}{captions}[v]")
+              f"[mul]{grain}{captions}[v]")
         _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video_only), "-i", str(master_audio),
               "-loop", "1", "-i", str(_vignette_png(width, height)),
               "-filter_complex", fc, "-map", "[v]", "-map", "1:a:0", *encode])

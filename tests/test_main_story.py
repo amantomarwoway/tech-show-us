@@ -3,6 +3,7 @@ Wiring tests for main_story.py — the series show. Heavy stages (story generati
 call are mocked; the REAL database, schedule, series planner, metadata builders and queue logic run.
 Run:  python -m unittest discover -s tests -p "test_*.py" -v
 """
+from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
 import contextlib
 import json
 import os
@@ -46,15 +47,16 @@ class MainStoryTests(unittest.TestCase):
         for name, value in (("ROOT_DIR", self.tmp), ("PENDING_DIR", self.tmp / "pending"), ("OUTPUT_DIR", self.tmp / "output"),
                             ("CHECKLIST_PATH", self.tmp / "data" / "related_video_checklist.md")):
             P(mock.patch.object(main_story, name, value))
+        self.topic = P(mock.patch.object(main_story, "pick_premise", return_value={"premise": "PREMISE-SEED", "source": "evergreen", "signal": "a night shift"}))
         self.research = P(mock.patch.object(main_story, "research_niche", return_value={"sample_size": 3, "suggested_tags": ["horror"]}))
 
-        def fake_build(genre=None, premise="", research=None, pillar=None, *, series=None, part_no=1, mode="opening", planned_parts=0, next_label=""):
-            self.build_calls.append({"genre": genre, "series": series, "part_no": part_no, "mode": mode, "planned": planned_parts, "next_label": next_label})
+        def fake_build(genre=None, premise="", research=None, pillar=None, *, series=None, part_no=1, mode="opening", planned_parts=0, next_label="", **kw):
+            self.build_calls.append({"genre": genre, "premise": premise, "series": series, "part_no": part_no, "mode": mode, "planned": planned_parts, "next_label": next_label})
             return {"story": make_story(part_no, mode), "long_video_path": self.long,
                     "assets": {"slug": f"vault-p{part_no}", "voice_map": {"Sarah": "en-US-JennyNeural"}, "items": [], "appearances": {}}}
         self.build = P(mock.patch.object(main_story, "build_story_video", side_effect=fake_build))
 
-        def fake_shorts(assets, n=2, cta_text=None):
+        def fake_shorts(assets, n=2, cta_text=None, **kw):
             self.short_calls.append((n, cta_text))
             out = []
             for k in range(1, n + 1):
@@ -103,6 +105,7 @@ class MainStoryTests(unittest.TestCase):
         self.assertEqual(self._build(), 0)
         call = self.build_calls[0]
         self.assertEqual((call["series"], call["part_no"], call["mode"], call["genre"]), (None, 1, "opening", "horror"))
+        self.assertEqual(call["premise"], "PREMISE-SEED", "a new story is built around the picked topic")
         yt = self.yt_calls[0]
         self.assertEqual(yt["kw"]["publish_at"], self.slot_time, "YouTube makes it public at the slot by itself")
         self.assertTrue(yt["title"].endswith("(Part 1) | Scary Story"), yt["title"])
@@ -228,6 +231,22 @@ class MainStoryTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"STORY_GENRE": "romance"}):
             with self.assertRaises(ValueError): self._build()
         self.research.assert_not_called()
+
+    def test_topic_selection_is_for_new_stories_only_and_never_fatal(self):
+        sid = self._existing_series(parts_done=1)
+        self._build()
+        self.topic.assert_not_called()                                    # a continuation follows its bible
+        self.assertEqual(self.build_calls[0]["premise"], "")
+        self.build_calls.clear(); self.topic.reset_mock()
+        with mock.patch.dict(os.environ, {"STORY_PREMISE": "my own idea"}):
+            db.update_series(sid, status="finished")                      # free the slot: the next run opens a new story
+            self._build()
+        self.topic.assert_not_called(); self.assertEqual(self.build_calls[0]["premise"], "my own idea", "STORY_PREMISE overrides the picker")
+        self.build_calls.clear()
+        self.topic.side_effect = RuntimeError("everything is down")
+        with mock.patch.dict(os.environ, {"STORY_PREMISE": ""}):
+            self.assertEqual(self._build(), 0)
+        self.assertEqual(self.build_calls[0]["premise"], "", "a failed picker means the writer invents the premise itself")
 
     def test_research_failure_is_not_fatal(self):
         self.research.side_effect = RuntimeError("youtube api down")

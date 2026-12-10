@@ -1,54 +1,79 @@
 """
-Closes the learning loop. Pulls REAL watch-time / CTR / views from the YouTube
-Analytics API for every recorded story video that is old enough to have data,
-and writes them into story_videos. pattern_analytics.suggest_next_pillar()
-then reads those numbers (long videos only) to decide which content pillar
-the NEXT story should lean toward — without this job the pillar learning
-would have nothing to learn from.
+Daily analytics job (.github/workflows/story-analytics.yml, 02:30 UTC): the half of the loop that LEARNS.
 
-Run daily:  python -m src.story_analytics_sync
-(.github/workflows/story-analytics.yml does exactly that.)
+  1. for every video old enough to have stable numbers: views, retention, watch minutes, subscribers gained, and for long videos the
+     click-through rate, the retention curve (hook / middle / end / biggest drop) and the share of views from YouTube search;
+  2. re-package long videos that are not earning clicks (src/repackage.py);
+  3. post the first discussion comment on new long videos;
+  4. record progress toward the subscriber / watch-hour goals and log how each weekly slot performs.
+Each step is independent and none can fail the job: analytics being unavailable (e.g. a token without the analytics scope) just means
+the bot keeps writing with what it knows.
 """
 import logging
 import sys
+from datetime import datetime, timezone
 
-from src.youtube_analytics import fetch_ctr, fetch_video_stats
-from src import schedule
-from src.database import get_story_videos_for_stats, init_db, update_story_performance
+from src import database as db
+from src import repackage, schedule
+from src.youtube_analytics import (
+    fetch_channel_goals,
+    fetch_ctr_and_impressions,
+    fetch_retention_curve,
+    fetch_search_share,
+    fetch_video_stats,
+)
 
 log = logging.getLogger(__name__)
 WINDOW_DAYS = 28
 
 
+def _guard(label, fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        log.error("%s failed: %s: %s", label, type(e).__name__, e)
+        return None
+
+
 def run_story_analytics_sync() -> int:
-    """Returns how many videos were updated."""
-    init_db()
+    """Returns how many videos got fresh numbers."""
+    db.init_db()
     updated = 0
-    for row in get_story_videos_for_stats(min_age_hours=48, max_age_days=90):
-        vid = row["video_id"]
-        stats = fetch_video_stats(vid, days_back=WINDOW_DAYS)
-        if not stats or not stats.get("views"):
-            log.info("No analytics yet for %s (%s)", vid, row["kind"])
+    for row in db.get_story_videos_for_stats():
+        vid, is_long = row["video_id"], (row["kind"] or "long") == "long"
+        stats = _guard(f"stats {vid}", fetch_video_stats, vid, days_back=WINDOW_DAYS)
+        if not stats:
             continue
-        ctr = fetch_ctr(vid, days_back=WINDOW_DAYS)  # None when the API doesn't expose it
-        update_story_performance(
-            vid, avg_view_percentage=stats["averageViewPercentage"],
-            ctr=ctr, views=int(stats["views"]),
-        )
+        db.update_story_performance(vid, avg_view_percentage=stats["averageViewPercentage"], views=stats["views"])
+        db.update_video_fields(vid, watch_minutes=stats.get("minutesWatched"), subs_gained=stats.get("subscribersGained"))
+        if is_long:
+            ctr, impressions = _guard(f"ctr {vid}", fetch_ctr_and_impressions, vid, days_back=WINDOW_DAYS) or (None, None)
+            db.update_video_fields(vid, ctr=ctr, impressions=impressions)
+            curve = _guard(f"retention {vid}", fetch_retention_curve, vid)
+            if curve:
+                db.update_video_fields(vid, ret_hook=curve["hook"], ret_mid=curve["mid"], ret_end=curve["end"], drop_at=curve["drop_at"])
+            db.update_video_fields(vid, search_share=_guard(f"search {vid}", fetch_search_share, vid, days_back=WINDOW_DAYS))
         updated += 1
-        log.info("Updated %s [%s/%s]: retention=%.2f ctr=%s views=%s", vid, row["kind"],
-                 row["pillar"], stats["averageViewPercentage"], ctr, stats["views"])
-    for row in schedule.slot_report():
+        log.info("%s %s: %d views, %.0f%% retention%s", "long" if is_long else "short", vid, stats["views"],
+                 stats["averageViewPercentage"] * 100, f", {stats['subscribersGained']} subs" if stats.get("subscribersGained") else "")
+    now = datetime.now(timezone.utc)
+    for action in _guard("re-packaging", repackage.run_repackaging, now) or []:
+        log.info("Re-packaging: %s", action)
+    n = _guard("first comments", repackage.run_first_comments, now)
+    if n:
+        log.info("Posted %d first comment(s)", n)
+    _guard("goal snapshot", repackage.snapshot_goals, now, fetch=fetch_channel_goals)
+    for r in _guard("slot report", schedule.slot_report) or []:
         log.info("Slot report — slot %d %s: %d episodes with data, avg views %.0f, avg retention %.2f",
-                 row["slot_index"], row["when"], row["n"], row["avg_views"], row["avg_retention"])
+                 r["slot_index"], r["when"], r["n"], r["avg_views"], r["avg_retention"])
     return updated
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=[logging.StreamHandler(sys.stdout)])
     try:
         n = run_story_analytics_sync()
-        log.info("Story analytics sync done: %d video(s) updated", n)
+        log.info("Story analytics sync done: %d videos updated", n)
     except Exception:
         log.exception("Story analytics sync failed")
         sys.exit(1)

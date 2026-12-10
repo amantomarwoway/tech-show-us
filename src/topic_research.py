@@ -112,6 +112,7 @@ def search_niche_videos(niche: str, max_results: int = 25, days_back: int = 30) 
             "video_id": item.get("id", ""),
             "title": snippet.get("title", ""),
             "channel": snippet.get("channelTitle", ""),
+            "channel_id": snippet.get("channelId", ""),
             "published_at": snippet.get("publishedAt", ""),
             "view_count": int(stats.get("viewCount", 0) or 0),
             "tags": snippet.get("tags", []),
@@ -170,6 +171,7 @@ def research_niche(
             "suggested_keywords": [],
             "top_titles": [],
             "top_videos": [],
+            "channel_ids": [],
             "note": (
                 "No results in the last %d days for this niche term — try "
                 "a broader phrase, a longer days_back window, or check "
@@ -190,5 +192,8 @@ def research_niche(
         "suggested_keywords": suggested_keywords,
         "top_titles": [v["title"] for v in videos[:10]],
         "top_videos": videos[:10],
+        # the channels of ALL results (not just the top 10): src/topic_ideas.py reads their free RSS feeds to find
+        # videos that are outperforming their own channel right now — no extra API quota
+        "channel_ids": list(dict.fromkeys(v["channel_id"] for v in videos if v.get("channel_id")))[:25],
         "browser_scraper_videos": browser_videos,
     }

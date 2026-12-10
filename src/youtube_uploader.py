@@ -197,3 +197,51 @@ def append_to_description(video_id: str, text: str) -> bool:
     except Exception as e:
         log.warning("Could not update the description of %s: %s", video_id, e)
         return False
+
+
+def video_status(video_id: str) -> dict | None:
+    """{"privacy", "publish_at", "title"} of one of the channel's videos, or None."""
+    try:
+        items = _get_youtube_client().videos().list(part="status,snippet", id=video_id).execute().get("items", [])
+        if not items:
+            return None
+        return {"privacy": items[0]["status"].get("privacyStatus"), "publish_at": items[0]["status"].get("publishAt"),
+                "title": items[0]["snippet"].get("title")}
+    except Exception as e:
+        log.warning("Could not read the status of %s: %s", video_id, e)
+        return None
+
+
+def update_video(video_id: str, *, title: str | None = None, description: str | None = None, tags: list[str] | None = None) -> bool:
+    """Change the title / description / tags of a published video (re-packaging). The whole snippet is sent back, because
+    videos.update would otherwise DELETE every snippet field that is not included. Returns False (never raises) on failure."""
+    try:
+        yt = _get_youtube_client()
+        items = yt.videos().list(part="snippet", id=video_id).execute().get("items", [])
+        if not items:
+            return False
+        snippet = items[0]["snippet"]
+        if title is not None:
+            snippet["title"] = _clean(title, YT_TITLE_LIMIT)
+        if description is not None:
+            snippet["description"] = _clean(description, 4900)
+        if tags is not None:
+            snippet["tags"] = [_clean(t, 60) for t in tags if _clean(t, 60)]
+        yt.videos().update(part="snippet", body={"id": video_id, "snippet": snippet}).execute()
+        return True
+    except Exception as e:
+        log.warning("Could not update %s: %s", video_id, e)
+        return False
+
+
+def post_comment(video_id: str, text: str) -> str | None:
+    """A top-level comment from the channel (used once per video to start the discussion). Returns the comment id or None."""
+    try:
+        resp = _get_youtube_client().commentThreads().insert(
+            part="snippet",
+            body={"snippet": {"videoId": video_id, "topLevelComment": {"snippet": {"textOriginal": str(text)[:9000]}}}},
+        ).execute()
+        return resp.get("id")
+    except Exception as e:
+        log.warning("Could not comment on %s: %s", video_id, e)
+        return None

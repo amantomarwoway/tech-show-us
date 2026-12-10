@@ -94,12 +94,19 @@ def build_hashtags(story: dict, research: dict | None, limit: int, lead: tuple =
     return out
 
 
-def build_tags(story: dict, research: dict | None, budget: int = 450) -> list[str]:
-    """YouTube search tags: the genre's SEARCH PHRASES first (highest weight), then the story's own tags,
-    then niche-relevant research tags — ASCII only, within YouTube's ~500 character total."""
+def build_tags(story: dict, research: dict | None, budget: int = 450, strategy: str = "mix") -> list[str]:
+    """YouTube search tags within ~500 characters, ASCII only. The order is the experiment (tag_strategy):
+      core      the genre's SEARCH PHRASES first (what people type), then the story's own tags  (also what "mix" does)
+      specific  the story's own keywords first (its setting, its objects, its title words), then the search phrases
+    Niche-relevant research tags always follow."""
     genre = story.get("genre", "")
-    raw = [CHANNEL_NAME.lower()] + list(STORY_SEARCH_KEYWORDS.get(genre, ())) + [f"{genre} story", "story narration"]
-    raw += list(story.get("tags") or []) + list(story.get("search_keywords") or [])
+    core = [CHANNEL_NAME.lower()] + list(STORY_SEARCH_KEYWORDS.get(genre, ())) + [f"{genre} story", "story narration"]
+    own = list(story.get("tags") or []) + list(story.get("search_keywords") or [])
+    if strategy == "specific":
+        title_words = [w.lower() for w in re.findall(r"[A-Za-z]{4,}", story.get("title_long") or "") if w.lower() not in ("that", "with", "this", "they", "have", "were", "from")]
+        raw = [CHANNEL_NAME.lower()] + own + title_words[:6] + core[1:]
+    else:
+        raw = core + own
     raw += [t for t in ((research or {}).get("suggested_tags") or [])[:20] if _relevant(t)]
     tags, seen, used = [], set(), 0
     for t in raw:
@@ -133,10 +140,11 @@ def _part_tag(part_no: int | None, mode: str | None) -> str:
     return "(Final Part)" if mode == "finale" else f"(Part {part_no})"
 
 
-def episode_title(story: dict, part_no: int | None = None, mode: str | None = None) -> str:
+def episode_title(story: dict, part_no: int | None = None, mode: str | None = None, formula: str | None = None) -> str:
     """"<hook> (Part N) | Scary Story" within 100 characters. When it does not fit, the search phrase is
     dropped first, then the hook is trimmed at a word boundary — the part tag is never cut."""
-    hook = clean_title(story.get("title_long") or story.get("title") or "A story from Blackwood Pines", 90)
+    chosen = (story.get("title_options") or {}).get(formula) if formula else None
+    hook = clean_title(chosen or story.get("title_long") or story.get("title") or "A story from Blackwood Pines", 90)
     tag = _part_tag(part_no, mode)
     kw = STORY_TITLE_KEYWORD.get(story.get("genre", ""), "")
     for suffix in (f" | {kw}" if kw else "", ""):
@@ -153,9 +161,16 @@ def _keyword_line(story: dict, n: int = 2) -> str:
 
 def build_long_posts(story: dict, research: dict | None, *, series: dict | None = None,
                      part_no: int | None = None, mode: str | None = None, prev_url: str | None = None,
-                     playlist_url: str | None = None, next_label: str = "") -> dict:
-    title = episode_title(story, part_no if series else None, mode)
+                     playlist_url: str | None = None, next_label: str = "", formula: str | None = None,
+                     desc_variant: str = "hook", tag_strategy: str = "mix") -> dict:
+    title = episode_title(story, part_no if series else None, mode, formula)
     body = _first_para(story.get("description") or story.get("premise") or story.get("hook"))
+    # how the description opens is an experiment (desc_variant): the hook, a question for the comments, or a teaser of this part
+    opener = {"question": _first_para(story.get("engagement_question"), 300),
+              "teaser": (f"In this part: {_first_para(story.get('premise'), 300)}" if story.get("premise") else ""),
+              }.get(desc_variant) or _first_para(story.get("description_hook"), 300)
+    if opener and opener not in body:
+        body = f"{opener}\n\n{body}".strip()
     cta = f"Subscribe to {CHANNEL_NAME} — new parts every week."
     yt_tags = build_hashtags(story, research, YT_MAX_DESC_HASHTAGS)
     fb_tags = build_hashtags(story, research, FB_MAX_HASHTAGS)
@@ -178,7 +193,7 @@ def build_long_posts(story: dict, research: dict | None, *, series: dict | None 
     lines += [cta, "", _disclosure(story), "", " ".join(yt_tags)]
     return {
         "youtube": {"title": title, "description": "\n".join(lines).replace("\n\n\n", "\n\n").strip(),
-                    "tags": build_tags(story, research)},
+                    "tags": build_tags(story, research, strategy=tag_strategy)},
         "facebook": {"title": title, "description": f"{body}\n\n{cta}\n\n{' '.join(fb_tags)}"},
     }
 

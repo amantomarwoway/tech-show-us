@@ -29,6 +29,7 @@ from pathlib import Path
 
 from src.audio_fetcher import get_bgm, get_sfx
 from src.config import (
+    STORY_VOICE_CHAIN,
     STORY_ACTION_DB,
     STORY_AMBIENT_DB,
     STORY_BGM_CROSSFADE_SEC,
@@ -220,7 +221,7 @@ def mix_story_audio(
     # asset so "BGM at -22 dB" really means 22 dB below the narration's peak.
     vo_norm = _peak_gain_db(video_in)
     chains: list[str] = [
-        f"[0:a]aresample=48000,aformat=channel_layouts=stereo,volume={vo_norm:.2f}dB[vo]"
+        f"[0:a]aresample=48000,aformat=channel_layouts=stereo,{STORY_VOICE_CHAIN},volume={vo_norm:.2f}dB[vo]"
     ]
     mix_labels = ["[vo]"]
     idx = 1

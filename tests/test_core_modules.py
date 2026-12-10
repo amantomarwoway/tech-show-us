@@ -3,6 +3,7 @@ Behaviour tests for the core modules the story pipeline stands on: Gemini client
 captions, aligner, image chain, YouTube uploader/analytics, video builder timing.
 No network, no keys. Run: python -m unittest discover -s tests -p "test_*.py"
 """
+from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
 import io
 import json
 import os
@@ -328,8 +329,11 @@ class YouTubeAnalyticsTests(unittest.TestCase):
             self.assertIsNone(ya.fetch_video_stats("V"))
         with mock.patch.object(ya, "_query", side_effect=Exception("400 unknown metric")):
             self.assertIsNone(ya.fetch_ctr("V")); self.assertIsNone(ya.fetch_video_stats("V"))
-        with mock.patch.object(ya, "_query", return_value=[4.5]):
+        with mock.patch.object(ya, "_query", return_value=[4000, 4.5]):
             self.assertAlmostEqual(ya.fetch_ctr("V"), 0.045)
+            self.assertEqual(ya.fetch_ctr_and_impressions("V"), (0.045, 4000))
+        with mock.patch.object(ya, "_query", return_value=[1200, 410.5, 62.0, 5400.0, 17]):
+            self.assertEqual((ya.fetch_video_stats("V")["minutesWatched"], ya.fetch_video_stats("V")["subscribersGained"]), (5400.0, 17))
 
     def test_sync_writes_real_numbers_into_the_database(self):
         import src.database as db
@@ -342,9 +346,17 @@ class YouTubeAnalyticsTests(unittest.TestCase):
             db.record_story_upload("FRESH", "t", "locked_room", kind="long")
             with db.get_conn() as c:
                 c.execute("UPDATE story_videos SET uploaded_at=? WHERE video_id='OLDLONG'", ((datetime.now(timezone.utc) - timedelta(days=5)).isoformat(),))
-            with mock.patch.object(sync, "fetch_video_stats", return_value={"views": 900, "averageViewPercentage": 0.55}), \
-                    mock.patch.object(sync, "fetch_ctr", return_value=0.06):
+            import src.repackage as rp
+            with mock.patch.object(sync, "fetch_video_stats", return_value={"views": 900, "averageViewPercentage": 0.55, "minutesWatched": 4100.0, "subscribersGained": 21}), \
+                    mock.patch.object(sync, "fetch_ctr_and_impressions", return_value=(0.06, 5000)), \
+                    mock.patch.object(sync, "fetch_retention_curve", return_value={"hook": 0.72, "mid": 0.4, "end": 0.2, "drop_at": 0.31}), \
+                    mock.patch.object(sync, "fetch_search_share", return_value=0.35), \
+                    mock.patch.object(rp, "run_repackaging", return_value=[]), mock.patch.object(rp, "run_first_comments", return_value=0), \
+                    mock.patch.object(rp, "snapshot_goals", return_value=None):
                 self.assertEqual(sync.run_story_analytics_sync(), 1, "a video younger than 48 h has no stable data yet")
+            v = db.get_video("OLDLONG")
+            self.assertEqual((v["ctr"], v["impressions"], v["ret_hook"], v["drop_at"], v["subs_gained"], v["search_share"], v["watch_minutes"]),
+                             (0.06, 5000, 0.72, 0.31, 21, 0.35, 4100.0))
             self.assertEqual(db.get_pillar_stats()["locked_room"]["avg_retention"], 0.55)
         shutil.rmtree(tmp, ignore_errors=True)
 

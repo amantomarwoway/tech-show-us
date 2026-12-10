@@ -38,10 +38,22 @@ import src.story_shorts as ss
 import src.story_writer as sw
 from src import schedule
 
-PARA = ("The diner on Route nine closed at midnight, and Sarah counted the till twice. "
-        "Rain tapped the windows while the neon sign buzzed above the empty parking lot, flickering between red and white. "
-        "Somewhere behind the counter a cold coffee pot ticked as it cooled, and she could not shake the feeling "
-        "that the room was holding its breath, waiting for somebody to make the first mistake of the night.")
+PARAS = [
+    "Route nine's diner closed at midnight, and Sarah counted the till twice. Rain tapped the windows while the neon sign buzzed above the empty "
+    "parking lot, flickering between red and white. Somewhere behind the counter a cold coffee pot ticked as it cooled, and she could not shake "
+    "the feeling that the room was holding its breath, waiting for somebody to make the first mistake of the night.",
+    "A pickup idled outside with its lights off. Sarah watched it through the pie case, counting the minutes it did not move. Nobody sat behind "
+    "the wheel that she could see, but the exhaust kept rising, white against the dark, and the radio inside the cab was playing a song she "
+    "knew from her grandmother's kitchen.",
+    "Dave kept the grill running because he said the noise helped. Sarah did not tell him she had stopped hearing it an hour ago. Her phone "
+    "showed 2:47, no bars, and a text from her sister that simply read: leave now, before he finishes the coffee.",
+    "Last winter the sheriff had parked out front for three nights straight and never once came in. Nobody asked why. Sarah thought about that "
+    "while the bell above the door gave a single, polite ring, although the door had not moved and the street was empty.",
+    "Under the register she kept a flashlight, a tire iron and the old key to the basement freezer. She had never needed the key. Tonight she "
+    "put it in her apron pocket and felt, absurdly, a little better, the way a child does with a nightlight on.",
+    "Something scraped across the roof, slowly, from the front of the diner to the back. Dave looked up at the ceiling tiles and then at "
+    "Sarah, and for the first time in two years he stopped talking altogether.",
+]
 TMP = None
 VOICES, PROMPTS, IMAGE_PROMPTS = [], [], []
 
@@ -50,12 +62,12 @@ def make_story(part_no: int, mode: str) -> dict:
     """Shaped like a real Gemini answer: ~75-word narration beats, quoted dialogue with a stage direction."""
     cycle = ["fear", "curiosity", "suspense", "excitement", "mystery"]
     beats = []
-    for i in range(1, 25):
+    for i in range(1, 33):
         dialogue = i % 6 == 0
         speaker = ("Sarah" if i % 12 == 6 else ("Dave" if part_no > 1 else "Sheriff Garrett")) if dialogue else "narrator"
         beats.append({
             "beat_number": i, "type": "dialogue" if dialogue else "narration", "speaker": speaker,
-            "text": (f'"(whispering) You should not be here, Sarah. Number {i} is not safe."' if dialogue else PARA),
+            "text": (f'"(whispering) You should not be here, Sarah. Number {i} is not safe."' if dialogue else PARAS[i % len(PARAS)]),
             "visual_description": f"beat {i}: an american diner at night, sheriff cruiser outside",
             "emotion": "dread" if 14 <= i <= 20 else "calm",
             "elements": ["suspense", "mystery"] if i <= 4 else [cycle[i % 5]],
@@ -145,11 +157,13 @@ def main():
         mock.patch.object(sw, "generate_json", side_effect=fake_json),
         mock.patch("src.pattern_analytics.suggest_next_pillar", return_value="locked_room"),
         mock.patch.object(aligner, "_get_model", side_effect=ImportError("no whisper in the e2e")),
+        mock.patch.object(sp, "IMAGE_HOOK_SECONDS", 12),          # the fake episode is only ~80 s long; a real one is ~17 minutes
         mock.patch.object(sp, "synthesize_voiceover", side_effect=fake_tts),
         mock.patch.object(sp, "generate_scene_image", side_effect=fake_image),
         mock.patch("src.story_thumbnail.generate_scene_image", side_effect=fake_image),
         mock.patch("src.audio_fetcher.SFX_DIR", TMP / "sfx"),
         mock.patch.dict(os.environ, {"FREESOUND_API_KEY": "", "STORY_GENRE": "horror"}),
+        mock.patch.object(main_story, "pick_premise", return_value={"premise": "PREMISE-E2E: a diner at night", "source": "evergreen", "signal": "a night shift"}),
         mock.patch.object(main_story, "research_niche", return_value={"sample_size": 2, "suggested_tags": ["scary stories"], "top_titles": ["x"], "suggested_keywords": ["diner"]}),
         mock.patch.object(main_story, "upload_video", side_effect=fake_upload),
         mock.patch.object(main_story, "upload_thumbnail"),
@@ -174,6 +188,7 @@ def main():
         assert (s["title"], s["planned_parts"], s["parts_done"], s["status"]) == ("The Diner On Route Nine", 4, 1, "active"), s
         assert s["bible"]["voice_map"].keys() >= {"Sarah", "Sheriff Tom Garrett"}
         long1 = uploads[0]
+        assert "PREMISE-E2E: a diner at night" in PROMPTS[0], "the picked topic reaches the writer"
         assert long1["kw"]["publish_at"] is not None and long1["title"].endswith("(Part 1) | Scary Story"), long1["title"]
         info = probe(long1["path"])
         assert info["audio"] and (info["w"], info["h"]) == (640, 360) and info["duration"] > 60, info
@@ -183,6 +198,19 @@ def main():
         assert not any("whispering" in b["text"] for b in saved["beats"]), "stage directions must not be spoken"
         assert "Part 2 arrives" in saved["beats"][-1]["text"], saved["beats"][-1]["text"]
         print(f"PART 1: {len(words)} beats (longest {max(words)} words) | long {info['duration']:.0f}s | outro: {saved['beats'][-1]['text'][:60]}...")
+        ctas = [b for b in saved["beats"] if b.get("cta")]
+        assert [b["cta"] for b in ctas] == ["opening", "middle", "end"], [b.get("cta") for b in ctas]
+        end = ctas[-1]["text"].lower()
+        assert "subscribe" in end and "part 2" in end and ("like" in end or "share" in end), end
+        assert any(c in " ".join(t for t, _ in VOICES).lower() for c in ("stay until", "watch all the way", "don't leave early", "keep watching")), "opening CTA is spoken"
+        first = db.get_video(long1["id"])
+        for dim, options in (("title_formula", ("rule", "discovery", "anomaly", "confession")), ("thumb_style", ("cctv", "poster", "flashlight")),
+                             ("desc_variant", ("hook", "question", "teaser")), ("tag_strategy", ("core", "specific", "mix")), ("cta_variant", ("e0", "e1", "e2", "e3", "e4"))):
+            assert first[dim] in options, (dim, first[dim])
+        assert first["meta"]["story"]["title_options"] and first["meta"]["series_title"] == "The Diner On Route Nine", first["meta"].keys()
+        n_images = len(IMAGE_PROMPTS)
+        assert n_images < len(words) * 0.7 and n_images <= c.IMAGE_BUDGET_PER_EPISODE + 1, (n_images, len(words))
+        print(f"PART 1: {n_images} images generated for {len(words)} beats (one per scene; the Shorts generated none of their own)")
         shorts1 = uploads[1:]
         want = c.SHORTS_PER_EPISODE_BY_SLOT[s["slot_index"]]
         assert len(shorts1) == want, (len(shorts1), want)
@@ -195,6 +223,10 @@ def main():
         assert all(k.get("scheduled_time") for _, k in fb_calls), "Facebook is scheduled"
         print(f"PART 1: {want} Shorts scheduled one per day, first {times[0]:%a %d %b %H:%M} UTC; long goes public {long1['kw']['publish_at']:%a %d %b %H:%M} UTC")
         assert any("yellow diner uniform" in p for p in IMAGE_PROMPTS), "character looks must reach the image prompts"
+        spoken = " ".join(t for t, _ in VOICES).lower()
+        assert "full story is on our channel" in spoken or "follow" in spoken or "like this" in spoken or "share this" in spoken, "Shorts end with a spoken CTA"
+        for sh in shorts1:
+            assert 15 < probe(sh["path"])["duration"] < 45
         sarah = {v for t, v in VOICES if "Sarah" in t[:0] or v}
         checklist = (TMP / "data" / "related_video_checklist.md").read_text()
         assert checklist.count("- [ ]") == want, checklist

@@ -245,3 +245,23 @@ def post_comment(video_id: str, text: str) -> str | None:
     except Exception as e:
         log.warning("Could not comment on %s: %s", video_id, e)
         return None
+
+
+def set_privacy(video_id: str, privacy: str) -> bool:
+    """Change a video's visibility (e.g. unlisted -> public). The whole status object is sent back because videos.update would otherwise
+    reset the fields that are left out (made-for-kids, embeddable, licence); a pending publishAt is dropped. Never raises."""
+    if privacy not in ("public", "unlisted", "private"):
+        raise ValueError(f"Unknown privacy {privacy!r}")
+    try:
+        yt = _get_youtube_client()
+        items = yt.videos().list(part="status", id=video_id).execute().get("items", [])
+        if not items:
+            return False
+        status = items[0]["status"]
+        status["privacyStatus"] = privacy
+        status.pop("publishAt", None)
+        yt.videos().update(part="status", body={"id": video_id, "status": status}).execute()
+        return True
+    except Exception as e:
+        log.warning("Could not set %s to %s: %s", video_id, privacy, e)
+        return False

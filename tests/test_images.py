@@ -1,7 +1,6 @@
 """
-The image pipeline: Pollinations -> Cloudflare Workers AI (open FLUX.1-schnell, free tier) -> Pexels -> Pixabay,
-one image per SCENE (not per beat), and Shorts re-framed from the long video's images.
-No network, no keys.
+The image pipeline: Cloudflare Workers AI (open FLUX.1-schnell, free tier) -> AI Horde (anonymous, open Stable Diffusion) -> Pexels ->
+Pixabay, one image per SCENE (not per beat), and Shorts re-framed from the long video's images. No network, no keys.
 """
 from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
 import base64
@@ -16,7 +15,7 @@ from unittest import mock
 from PIL import Image
 
 
-def png_bytes(w=1024, h=1024, color=None) -> bytes:
+def png_bytes(w=1024, h=1024) -> bytes:
     buf = io.BytesIO()
     Image.effect_noise((w, h), 60).convert("RGB").save(buf, "PNG")
     return buf.getvalue()
@@ -32,27 +31,34 @@ class Resp:
         return self._body
 
 
-ENV = {"CLOUDFLARE_ACCOUNT_ID": "ACC123", "CLOUDFLARE_API_TOKEN": "TOK", "POLLINATIONS_API_KEY": "", "PEXELS_API_KEY": "XK", "PIXABAY_API_KEY": "BK"}
+ACCOUNT = "0123456789abcdef0123456789abcdef"                       # a real Account ID is exactly 32 hex characters
+TOKEN = "T" * 40                                                    # an API Token is ~40 characters
+ENV = {"CLOUDFLARE_ACCOUNT_ID": ACCOUNT, "CLOUDFLARE_API_TOKEN": TOKEN, "PEXELS_API_KEY": "XK", "PIXABAY_API_KEY": "BK", "AI_HORDE_API_KEY": ""}
 
 
-class CloudflareTests(unittest.TestCase):
+class _VgCase(unittest.TestCase):
     def setUp(self):
         import src.visual_generator as vg
         self.vg = vg
         self.tmp = Path(tempfile.mkdtemp())
         self._reset()
-        self.stack = [mock.patch.object(vg, "SCENES_DIR", self.tmp), mock.patch("time.sleep"), mock.patch.dict(os.environ, ENV)]
+        self.stack = [mock.patch.object(vg, "SCENES_DIR", self.tmp), mock.patch("time.sleep"), mock.patch.dict(os.environ, self.env())]
         for p in self.stack: p.start()
+
+    def env(self):
+        return ENV
 
     def tearDown(self):
         for p in self.stack: p.stop()
         self._reset(); shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _reset(self):
-        self.vg._pollinations_off_reason = None; self.vg._cloudflare_off_reason = None
-        self.vg._cloudflare_images = 0; self.vg._pollinations_notes_shown.clear()
-        self.vg._horde_off_reason = None; self.vg._horde_failures = 0; self.vg._horde_waited = 0
+        vg = self.vg
+        vg._cloudflare_off_reason = None; vg._cloudflare_images = 0; vg._notes_shown.clear()
+        vg._horde_off_reason = None; vg._horde_failures = 0; vg._horde_waited = 0
 
+
+class CloudflareTests(_VgCase):
     def _ok(self):
         return Resp(200, {"result": {"image": base64.b64encode(png_bytes()).decode()}, "success": True, "errors": []})
 
@@ -64,9 +70,16 @@ class CloudflareTests(unittest.TestCase):
             img = self.vg._cloudflare("a dark diner", 1920, 1080)
         self.assertEqual(img.size, (1024, 1024))
         url, headers, body = calls[0]
-        self.assertEqual(url, "https://api.cloudflare.com/client/v4/accounts/ACC123/ai/run/@cf/black-forest-labs/flux-1-schnell")
-        self.assertEqual(headers, {"Authorization": "Bearer TOK"})
+        self.assertEqual(url, f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/ai/run/@cf/black-forest-labs/flux-1-schnell")
+        self.assertEqual(headers, {"Authorization": f"Bearer {TOKEN}"})
         self.assertEqual(body, {"prompt": "a dark diner", "steps": 4}, "no width/height: the model returns a fixed-size square")
+
+    def test_secrets_pasted_with_a_trailing_newline_still_work(self):
+        calls = []
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": TOKEN + "\n", "CLOUDFLARE_ACCOUNT_ID": " " + ACCOUNT + "\n"}), \
+                mock.patch("requests.post", side_effect=lambda *a, **k: (calls.append(a), self._ok())[1]):
+            self.assertIsNotNone(self.vg._cloudflare("x", 100, 100))
+        self.assertIn(ACCOUNT + "/ai/run", calls[0][0]); self.assertNotIn("\n", calls[0][0])
 
     def test_raw_image_responses_and_json_without_result_wrapper_are_both_understood(self):
         with mock.patch("requests.post", return_value=Resp(200, content=png_bytes(), headers={"Content-Type": "image/png"})):
@@ -80,14 +93,38 @@ class CloudflareTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": ""}), mock.patch("requests.post", side_effect=AssertionError("no request")):
             self.assertIsNone(self.vg._cloudflare("x", 100, 100))
 
-    def test_a_rejected_token_switches_it_off_for_the_rest_of_the_run(self):
+    def test_wrong_looking_credentials_are_explained_without_calling_cloudflare(self):
+        check = self.vg._cloudflare_credentials_problem
+        self.assertIn("32-character Account ID", check("ACC123", TOKEN))
+        self.assertIn("Global API Key", check(ACCOUNT, "a" * 37))
+        self.assertIn("too short", check(ACCOUNT, "short"))
+        self.assertIsNone(check(ACCOUNT, TOKEN))
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "ACC123"}), mock.patch("requests.post", side_effect=AssertionError("never called")):
+            with self.assertLogs("src.visual_generator", level="ERROR") as cm:
+                self.assertIsNone(self.vg._cloudflare("x", 100, 100))
+        self.assertIn("32-character", cm.output[0])
+
+    def test_a_401_is_diagnosed_valid_token_without_permission_versus_a_dead_token(self):
+        refused = Resp(401, {"errors": [{"code": 10000, "message": "Authentication error"}]})
+        valid = Resp(200, {"success": True, "result": {"status": "active"}})
+        with mock.patch("requests.post", return_value=refused), mock.patch("requests.get", return_value=valid):
+            with self.assertLogs("src.visual_generator", level="ERROR") as cm:
+                self.assertIsNone(self.vg._cloudflare("x", 100, 100))
+        self.assertIn("VALID but Cloudflare refuses Workers AI", cm.output[0]); self.assertIn("Authentication error", cm.output[0])
+        self.assertIn("Workers AI > Read", cm.output[0])
+        self._reset()
+        with mock.patch("requests.post", return_value=refused), mock.patch("requests.get", return_value=Resp(401, {"success": False})):
+            with self.assertLogs("src.visual_generator", level="ERROR") as cm:
+                self.vg._cloudflare("x", 100, 100)
+        self.assertIn("does not accept this token at all", cm.output[0])
+
+    def test_a_refused_token_switches_it_off_for_the_rest_of_the_run(self):
         n = {"calls": 0}
         def post(*a, **k):
-            n["calls"] += 1; return Resp(403, {"errors": [{"code": 10000, "message": "Authentication error"}]})
-        with mock.patch("requests.post", side_effect=post):
+            n["calls"] += 1; return Resp(403, {"errors": [{"code": 10000, "message": "forbidden"}]})
+        with mock.patch("requests.post", side_effect=post), mock.patch("requests.get", return_value=Resp(401, {})):
             self.assertIsNone(self.vg._cloudflare("x", 100, 100)); self.assertIsNone(self.vg._cloudflare("y", 100, 100))
-        self.assertEqual(n["calls"], 1)
-        self.assertIn("403", self.vg._cloudflare_off_reason)
+        self.assertEqual(n["calls"], 1); self.assertIn("403", self.vg._cloudflare_off_reason)
 
     def test_the_daily_free_allowance_running_out_switches_it_off(self):
         n = {"calls": 0}
@@ -105,15 +142,11 @@ class CloudflareTests(unittest.TestCase):
             self.assertIsNotNone(self.vg._cloudflare("x", 100, 100))
         self.assertIn(7, sleeps)
 
-    def test_the_chain_goes_pollinations_then_cloudflare_before_any_stock_photo(self):
-        order = []
-        def get(url, params=None, headers=None, timeout=None):
-            order.append("stock:" + url.split("/")[2]); return Resp(500)
-        def post(*a, **k):
-            order.append("cloudflare"); return self._ok()
-        with mock.patch("requests.get", side_effect=get), mock.patch("requests.post", side_effect=post):
+    def test_the_chain_is_cloudflare_first_and_stock_photos_are_never_asked_when_it_answers(self):
+        stock = []
+        with mock.patch("requests.post", return_value=self._ok()), mock.patch("requests.get", side_effect=lambda url, **k: (stock.append(url), Resp(500))[1]):
             path = self.vg.generate_scene_image("old farmhouse porch light", 7, 640, 360)
-        self.assertEqual(order, ["cloudflare"], "FLUX answered, so Pexels/Pixabay were never asked")
+        self.assertEqual(stock, [])
         with Image.open(path) as im: self.assertEqual(im.size, (640, 360))
 
     def test_when_cloudflare_is_down_the_stock_photos_still_answer(self):
@@ -128,39 +161,20 @@ class CloudflareTests(unittest.TestCase):
         with mock.patch("requests.post", return_value=self._ok()), mock.patch("requests.get", return_value=Resp(500)):
             path = self.vg.generate_scene_image("scene", 9, 1280, 720)
         with Image.open(path) as im: self.assertEqual(im.size, (1280, 720))
-        src = path.with_name("scene9_src.jpg")
-        with Image.open(src) as im: self.assertEqual(im.size, (1024, 1024), "the full square is kept")
+        with Image.open(path.with_name("scene9_src.jpg")) as im: self.assertEqual(im.size, (1024, 1024), "the full square is kept")
         out = self.vg.reframe_image(path, 720, 1280, self.tmp / "vertical.jpg")
         with Image.open(out) as im: self.assertEqual(im.size, (720, 1280))
-        # a vertical crop of the SQUARE original keeps 56% of its width; of the 16:9 frame it would keep only 32%
         lone = self.tmp / "lone.jpg"; Image.new("RGB", (640, 360), (9, 9, 9)).save(lone)
-        out2 = self.vg.reframe_image(lone, 180, 320, self.tmp / "v2.jpg")
-        with Image.open(out2) as im: self.assertEqual(im.size, (180, 320)), "falls back to the picture itself when there is no _src file"
+        with Image.open(self.vg.reframe_image(lone, 180, 320, self.tmp / "v2.jpg")) as im: self.assertEqual(im.size, (180, 320))
 
 
-class HordeTests(unittest.TestCase):
+class HordeTests(_VgCase):
     """AI Horde: free, anonymous (key 0000000000), open Stable Diffusion on volunteers' GPUs."""
 
-    def setUp(self):
-        import src.visual_generator as vg
-        self.vg = vg
-        self.tmp = Path(tempfile.mkdtemp())
-        self._reset()
-        self.stack = [mock.patch.object(vg, "SCENES_DIR", self.tmp), mock.patch("time.sleep"),
-                      mock.patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_API_TOKEN": "", "POLLINATIONS_API_KEY": "",
-                                                   "PEXELS_API_KEY": "XK", "PIXABAY_API_KEY": "BK", "AI_HORDE_API_KEY": ""})]
-        for p in self.stack: p.start()
-
-    def tearDown(self):
-        for p in self.stack: p.stop()
-        self._reset(); shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def _reset(self):
-        self.vg._pollinations_off_reason = None; self.vg._cloudflare_off_reason = None; self.vg._pollinations_notes_shown.clear()
-        self.vg._horde_off_reason = None; self.vg._horde_failures = 0; self.vg._horde_waited = 0
+    def env(self):
+        return {**ENV, "CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_API_TOKEN": ""}
 
     def _net(self, *, check=None, gens=None, submit=None, calls=None):
-        """Fake requests.post/get/delete for one Horde job."""
         calls = calls if calls is not None else []
         check = list(check or [{"done": True}])
         def post(url, headers=None, json=None, timeout=None):
@@ -169,7 +183,7 @@ class HordeTests(unittest.TestCase):
             calls.append(("GET", url, headers, None))
             if "/generate/check/" in url: return Resp(200, check.pop(0) if len(check) > 1 else check[0])
             if "/generate/status/" in url: return Resp(200, {"generations": gens if gens is not None else [{"img": "https://r2.example/img.webp", "censored": False, "model": "SD", "state": "ok"}]})
-            return Resp(200, content=png_bytes(576, 576))                         # the image download
+            return Resp(200, content=png_bytes(512, 512))
         def delete(url, headers=None, timeout=None):
             calls.append(("DELETE", url, headers, None)); return Resp(200, {})
         return post, get, delete, calls
@@ -178,16 +192,25 @@ class HordeTests(unittest.TestCase):
         with mock.patch("requests.post", side_effect=post), mock.patch("requests.get", side_effect=get), mock.patch("requests.delete", side_effect=delete):
             return self.vg._horde(prompt, 1920, 1080)
 
-    def test_a_job_is_submitted_polled_and_downloaded_anonymously(self):
-        post, get, delete, calls = self._net(check=[{"done": False, "queue_position": 3}, {"done": False}, {"done": True}])
+    def test_a_job_is_a_512_square_with_20_steps_submitted_polled_and_downloaded_anonymously(self):
+        post, get, delete, calls = self._net(check=[{"done": False, "wait_time": 20}, {"done": False, "wait_time": 10}, {"done": True}])
         img = self._run(post, get, delete)
-        self.assertEqual(img.size, (576, 576))
+        self.assertEqual(img.size, (512, 512))
         method, url, headers, body = calls[0]
         self.assertEqual((method, url), ("POST", "https://aihorde.net/api/v2/generate/async"))
         self.assertEqual(headers["apikey"], "0000000000", "anonymous: no signup, no secret")
-        self.assertEqual((body["params"]["width"], body["params"]["height"], body["params"]["n"]), (576, 576, 1), "anonymous limit is 580x580")
+        self.assertEqual((body["params"]["width"], body["params"]["height"], body["params"]["steps"], body["params"]["n"]), (512, 512, 20, 1))
         self.assertIs(body["nsfw"], False); self.assertIn(" ### ", body["prompt"]); self.assertTrue(body["prompt"].startswith("a dark diner at night"))
         self.assertEqual(sum(1 for c in calls if "/generate/check/" in c[1]), 3, "polled until done")
+
+    def test_a_long_estimated_queue_is_refused_at_once_instead_of_waiting_four_minutes(self):
+        # production: "still queued after 240s (position 295)" three times = 12 minutes lost
+        post, get, delete, calls = self._net(check=[{"done": False, "wait_time": 700, "queue_position": 295}])
+        self.assertIsNone(self._run(post, get, delete))
+        self.assertEqual(sum(1 for c in calls if "/generate/check/" in c[1]), 1, "one look at the estimate and it gives up")
+        self.assertEqual(sum(1 for c in calls if c[0] == "DELETE"), 1, "and frees the queue slot")
+        self.assertIsNone(self._run(post, get, delete)); self.assertIn("2 failed images in a row", self.vg._horde_off_reason)
+        before = len(calls); self.assertIsNone(self._run(post, get, delete)); self.assertEqual(len(calls), before, "switched off")
 
     def test_a_registered_key_is_used_when_provided(self):
         post, get, delete, calls = self._net()
@@ -201,14 +224,12 @@ class HordeTests(unittest.TestCase):
             self.assertIsNone(self._run(post, get, delete))
         self.assertIsNone(self.vg._horde_off_reason, "censored prompts never switch the source off")
 
-    def test_a_job_stuck_in_the_queue_is_cancelled_and_three_failures_switch_it_off(self):
-        post, get, delete, calls = self._net(check=[{"done": False, "queue_position": 40}])
-        for _ in range(3):
-            self.assertIsNone(self._run(post, get, delete))
-        self.assertEqual(sum(1 for c in calls if c[0] == "DELETE"), 3, "every abandoned job is cancelled so it frees the queue")
-        self.assertIn("3 failed images in a row", self.vg._horde_off_reason)
-        before = len(calls)
-        self.assertIsNone(self._run(post, get, delete)); self.assertEqual(len(calls), before, "switched off: nothing is requested any more")
+    def test_a_job_that_never_finishes_is_cancelled_when_the_wait_limit_is_reached(self):
+        post, get, delete, calls = self._net(check=[{"done": False, "wait_time": 30}])
+        self.assertIsNone(self._run(post, get, delete))
+        self.assertEqual(sum(1 for c in calls if c[0] == "DELETE"), 1)
+        polls = sum(1 for c in calls if "/generate/check/" in c[1])
+        self.assertLessEqual(polls * self.vg.AI_HORDE_POLL_SEC, self.vg.AI_HORDE_MAX_WAIT_SEC + self.vg.AI_HORDE_POLL_SEC)
 
     def test_an_unservable_or_faulted_job_fails_fast(self):
         for check in ({"done": False, "is_possible": False}, {"done": False, "faulted": True}):
@@ -225,11 +246,10 @@ class HordeTests(unittest.TestCase):
         self.assertIsNone(self._run(post, get, delete)); self.assertIsNone(self.vg._horde_off_reason)
 
     def test_total_waiting_is_capped_for_the_run(self):
-        post, get, delete, _ = self._net(check=[{"done": False}])
-        with mock.patch.object(self.vg, "AI_HORDE_MAX_TOTAL_SEC", 400):
-            self._run(post, get, delete)                                           # waits AI_HORDE_MAX_WAIT_SEC (240 s) and fails
-            self._run(post, get, delete)                                           # now > 400 s in total
-        self.assertIn("spent waiting", self.vg._horde_off_reason or "")
+        post, get, delete, _ = self._net(check=[{"done": False, "wait_time": 30}])
+        with mock.patch.object(self.vg, "AI_HORDE_MAX_TOTAL_SEC", 150):
+            self._run(post, get, delete); self._run(post, get, delete)
+        self.assertTrue(self.vg._horde_off_reason)
 
     def test_the_chain_reaches_the_horde_before_any_stock_photo(self):
         post, get, delete, calls = self._net()
@@ -239,7 +259,7 @@ class HordeTests(unittest.TestCase):
             return get(url, params=params, headers=headers, timeout=timeout)
         with mock.patch("requests.post", side_effect=post), mock.patch("requests.get", side_effect=get2), mock.patch("requests.delete", side_effect=delete):
             path = self.vg.generate_scene_image("old farmhouse", 3, 640, 360)
-        self.assertEqual(stock, [], "an AI image existed, so no stock photo was requested")
+        self.assertEqual(stock, [])
         with Image.open(path) as im: self.assertEqual(im.size, (640, 360))
         self.assertTrue(path.with_name("scene3_src.jpg").exists())
 

@@ -1,19 +1,20 @@
 name: HEY DARKY STORY BOT
 
-# A weekly SERIES SHOW: three stories run in parallel, each with a fixed weekly slot in US Eastern time
-# (default Wed / Fri / Sun 8 PM ET — crime & horror viewers watch late at night). Every week each story
-# gets its next part; a hit is extended, a flop wrapped up, and a finished story's slot starts a new one.
+# A weekly SERIES SHOW: three blended stories (crime + horror + mystery + suspense + thriller in ONE story) run in parallel, each with a
+# weekly slot in US Eastern time (default Wed / Fri / Sun 8 PM ET — viewers of scary stories listen late at night, with headphones).
 #
-#   06:00 UTC  build job  -> if a weekly slot opens inside the next few days, builds ONE episode (~30-60 min)
-#                            with its 2-3 Shorts and SCHEDULES everything: YouTube + Facebook publish
-#                            by themselves at the slot, no job has to be awake then.
-#   21:05 + 22:05 UTC     -> queue job: posts the Instagram Reels that are due. Instagram has no scheduler,
-#                            and 5 PM ET is 21:00 UTC in summer / 22:00 UTC in winter — both are listed so
-#                            one of the two always lands right after the Short's slot (the other finds
-#                            nothing due and ends in a minute).
-# Long episode -> YouTube + Facebook. Every Short -> YouTube + Facebook + Instagram.
-# To change the days/times of the SHOW edit LONG_SLOTS_DEFAULT in src/config.py (US Eastern time); the
-# crons below only control when the bot wakes up.
+#   06:00 UTC  build job  -> if a slot opens inside the next few days, builds ONE episode (~40-70 min) and its 2-3 Shorts (each with its
+#                            OWN script). NOTHING IS SCHEDULED: the long video goes to YouTube UNLISTED and to Facebook right away,
+#                            the Shorts go to YouTube unlisted; Community-tab posts, the end-screen to-do list and the related-video
+#                            checklist are written to data/ for you to post (YouTube's API cannot do those).
+#   21:05 + 22:05 UTC     -> queue job: posts the Facebook Reel and the Instagram Reel of each Short that is due (one a day; Instagram has
+#                            no scheduler, and 5 PM ET is 21:00 UTC in summer / 22:00 UTC in winter — both are listed so one of the two
+#                            lands right after the slot, the other finds nothing due and ends in a minute). With the repo variable
+#                            AUTO_PUBLIC=1 it also makes the unlisted videos whose slot has passed public.
+#   make-public (run it by hand: Actions -> Run workflow -> make-public) -> makes EVERY unlisted video the bot uploaded public. Unlisted
+#                            videos are not searchable or recommended, so nothing is discovered until this runs.
+# To change the days/times of the SHOW edit LONG_SLOTS_DEFAULT in src/config.py (US Eastern time); the crons below only control when the
+# bot wakes up.
 on:
   schedule:
     - cron: '0 6 * * *'
@@ -24,7 +25,7 @@ on:
       command:
         description: 'What to run'
         type: choice
-        options: [build, publish-queue]
+        options: [build, publish-queue, make-public]
         default: build
       force:
         description: 'build: look two weeks ahead instead of the usual few days (use it to build now)'
@@ -143,7 +144,6 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}   # optional: empty = the anonymous key
@@ -155,6 +155,9 @@ jobs:
           # "0" (default here) = fully automatic public publishing. Set the repo VARIABLE REVIEW_MODE=1 for
           # review mode: everything private/unpublished immediately, nothing scheduled, Instagram skipped.
           REVIEW_MODE: ${{ vars.REVIEW_MODE || '0' }}
+          # YouTube visibility of new uploads (default unlisted; 'public' uploads public at once) and the optional auto-flip at each slot
+          YT_VISIBILITY: ${{ vars.YT_VISIBILITY || 'unlisted' }}
+          AUTO_PUBLIC: ${{ vars.AUTO_PUBLIC || '0' }}
         run: python main_story.py ${{ steps.cmd.outputs.command }} ${{ steps.cmd.outputs.force }}
 
       - name: Save audio cache
@@ -178,7 +181,7 @@ jobs:
         run: |
           git config user.name "heydarky-bot"
           git config user.email "bot@heydarky.local"
-          git add data/words.db data/related_video_checklist.md || true
+          git add data/words.db data/related_video_checklist.md data/end_screen_checklist.md data/community_posts.md data/community || true
           git diff --staged --quiet || git commit -m "db: story bot $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git pull --rebase || true
           git push || true

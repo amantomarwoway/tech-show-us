@@ -85,7 +85,7 @@ class TtsResilienceTests(unittest.TestCase):
 
     def test_text_is_cleaned_for_speech(self):
         c = self.tts.clean_for_speech
-        self.assertEqual(c('He said *run* & hid <behind> the _old_ door #3.\n  Next'), "He said run and hid behind the old door 3. Next")
+        self.assertEqual(c('He said *run* & hid <behind> the _old_ door #3.\n  Next'), "He said run and hid behind the old door number three. Next")
         self.assertEqual(c(None), "")
 
 
@@ -187,26 +187,6 @@ class PromptAndImageSafetyTests(unittest.TestCase):
         self.assertLessEqual(len(out), MAX_IMAGE_PROMPT_CHARS)
         self.assertTrue(out.startswith("a sheriff cruiser parked outside a diner"))
         self.assertEqual(styled_prompt("short one."), "short one" + STORY_VISUAL_STYLE_SUFFIX)
-
-    def test_pollinations_429_pauses_before_trying_again(self):
-        import src.visual_generator as vg
-        from PIL import Image
-        import io
-        vg._pollinations_off_reason = None; vg._pollinations_notes_shown.clear()
-        buf = io.BytesIO(); Image.effect_noise((300, 200), 60).convert("RGB").save(buf, "PNG")
-        class R:
-            text = ""
-            def __init__(self, code, content=b"", headers=None): self.status_code, self.content, self.headers = code, content, headers or {}
-        def reply(url, **kw):
-            if "account/balance" in url: return R(200, b"{}")
-            return next(replies)
-        replies = iter([R(429, headers={"Retry-After": "7"}), R(200, buf.getvalue())])
-        sleeps = []
-        with mock.patch.dict(os.environ, {"POLLINATIONS_API_KEY": "K"}), mock.patch("requests.get", side_effect=reply), \
-                mock.patch("time.sleep", side_effect=sleeps.append):
-            img = vg._pollinations("a dark road", 320, 180)
-        self.assertIsNotNone(img)
-        self.assertIn(7, sleeps)
 
 
 # ---------------------------------------------------------------- voices

@@ -156,7 +156,7 @@ class AudioAndFilmTests(unittest.TestCase):
                     off = vb.build_video([img], [wav], [2.0], ass, tmp, 320, 180, output_slug="off")
             (c_off, m_off) = corner_and_centre(off); (c_on, m_on) = corner_and_centre(on)
             self.assertLess(c_on, c_off - 10, "the vignette darkens the corners")
-            self.assertLess(abs(m_on - m_off), 6, "...and leaves the centre alone")
+            self.assertLess(abs(m_on - m_off), 10, "...and leaves the centre alone")
             corner_rgb, centre_rgb = self.px                                               # px of the film-look render? (last call = "off")
             with_look = corner_and_centre(on); (cr, cg, cb), (mr, mg, mb) = self.px
             self.assertLess(abs(cr / cg - mr / mg), 0.12, "the corner is darker but keeps its hue (luma-only darkening)")

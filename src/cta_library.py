@@ -13,6 +13,12 @@ Placeholders: {next} = the next part's number, {when} = "this Friday night".
 """
 import hashlib
 
+ANCHOR_INTRO = (
+    "This is a soft-spoken scary story, best heard with headphones, so settle in.",
+    "Welcome to a soft-spoken ASMR scary story. Headphones on, lights low.",
+    "This is tonight's scary story to fall asleep to, soft-spoken, so get comfortable and listen closely.",
+    "A soft-spoken creepy story for the night, best with headphones, so stay with me.",
+)
 OPENING = (
     "Stay until the very end of this one, because the last detail changes everything.",
     "Watch all the way to the end. What happens in the final minute is the reason I'm telling you this.",
@@ -55,6 +61,12 @@ END_VARIANTS = tuple(END)
 def _pick(options, seed: str):
     """A deterministic choice from `options` for this seed (the same part always gets the same line; different parts differ)."""
     return options[int(hashlib.sha1(str(seed).encode()).hexdigest(), 16) % len(options)]
+
+
+def anchor_text(seed: str) -> str:
+    """The one spoken line, right after the two hook beats, that says what this is in the words the audience searches for
+    ("scary story", "soft-spoken", "headphones", "to fall asleep to") — YouTube indexes the spoken transcript."""
+    return _pick(ANCHOR_INTRO, f"anchor|{seed}")
 
 
 def opening_text(seed: str) -> str:

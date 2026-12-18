@@ -87,6 +87,20 @@ CREATE TABLE IF NOT EXISTS goal_snapshots (
     views_28d INTEGER
 );
 """
+COMMUNITY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS community_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id TEXT,                   -- the long video the post is about
+    kind TEXT,                       -- image | poll | question
+    body TEXT,                       -- the post's text (or the poll question)
+    options TEXT,                    -- JSON list of poll options
+    image_path TEXT,
+    post_on TEXT,                    -- the day it should be posted (YYYY-MM-DD)
+    status TEXT DEFAULT 'todo',      -- todo | posted
+    created_at TEXT,
+    posted_at TEXT
+);
+"""
 HISTORY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS slot_history (
     weekday INTEGER,
@@ -143,6 +157,7 @@ _STORY_MIGRATION_COLUMNS = {
     "comment_posted": "INTEGER DEFAULT 0",
     "repack_attempts": "INTEGER DEFAULT 0",
     "last_repack_at": "TEXT",
+    "visibility": "TEXT",            # private | unlisted | public — what the bot last set on YouTube
 }
 
 
@@ -170,7 +185,7 @@ def _now_iso() -> str:
 
 def init_db() -> None:
     with get_conn() as conn:
-        for schema in (STORY_SCHEMA, SERIES_SCHEMA, SLOTS_SCHEMA, HISTORY_SCHEMA, PLAYLISTS_SCHEMA, PACKAGING_SCHEMA, GOALS_SCHEMA, QUEUE_SCHEMA):
+        for schema in (STORY_SCHEMA, SERIES_SCHEMA, SLOTS_SCHEMA, HISTORY_SCHEMA, PLAYLISTS_SCHEMA, PACKAGING_SCHEMA, GOALS_SCHEMA, COMMUNITY_SCHEMA, QUEUE_SCHEMA):
             conn.execute(schema)
         _migrate_story(conn)
         if not conn.execute("SELECT 1 FROM schedule_slots LIMIT 1").fetchone():
@@ -282,6 +297,7 @@ def record_story_upload(
     *, kind: str = "long", parent_video_id: str | None = None, genre: str | None = None,
     series_id: int | None = None, part_no: int | None = None, slot_index: int | None = None,
     publish_at: str | None = None, packaging: dict | None = None, meta: dict | None = None,
+    visibility: str | None = None,
 ) -> None:
     """Call once per uploaded video (long or short). The analytics sync later fills in real
     retention/CTR; pattern_analytics learns from the LONG ones; the series planner reads them."""
@@ -303,8 +319,8 @@ def record_story_upload(
             (video_id, title, pillar, recurring_character_used, _now_iso(), kind, parent_video_id, genre,
              series_id, part_no, slot_index, publish_at),
         )
-    if packaging or meta:
-        update_video_fields(video_id, **{k: v for k, v in (packaging or {}).items() if k in _VIDEO_FIELDS}, meta=meta)
+    if packaging or meta or visibility:
+        update_video_fields(video_id, **{k: v for k, v in (packaging or {}).items() if k in _VIDEO_FIELDS}, meta=meta, visibility=visibility)
 
 
 def update_story_performance(
@@ -424,7 +440,7 @@ def get_story_videos_for_stats(min_age_hours: float = 48, max_age_days: int = 90
 _VIDEO_FIELDS = {
     "title", "title_formula", "thumb_style", "thumb_text", "desc_variant", "tag_strategy", "cta_variant", "ret_hook", "ret_mid",
     "ret_end", "drop_at", "subs_gained", "watch_minutes", "impressions", "search_share", "meta", "comment_posted",
-    "repack_attempts", "last_repack_at", "ctr", "views", "avg_view_percentage", "publish_at",
+    "repack_attempts", "last_repack_at", "ctr", "views", "avg_view_percentage", "publish_at", "visibility",
 }
 
 
@@ -518,6 +534,62 @@ def history_for(video_id: str) -> list[dict]:
                 d[k] = {}
         out.append(d)
     return out
+
+
+def last_long_video(exclude: str | None = None) -> dict | None:
+    """The most recently uploaded long video (any series), optionally not `exclude` — the one whose 'next video' a new upload is."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM story_videos WHERE COALESCE(kind,'long') = 'long' ORDER BY uploaded_at DESC, rowid DESC").fetchall()
+    for r in rows:
+        if r["video_id"] != exclude:
+            return _video_row(r)
+    return None
+
+
+def unlisted_videos(due_before: datetime | None = None) -> list[dict]:
+    """Videos the bot uploaded as unlisted, oldest first; with `due_before`, only those whose slot time has passed."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM story_videos WHERE visibility = 'unlisted' ORDER BY COALESCE(publish_at, uploaded_at)").fetchall()
+    out = []
+    for r in rows:
+        if due_before is not None:
+            try:
+                if datetime.fromisoformat(r["publish_at"] or r["uploaded_at"]) > due_before:
+                    continue
+            except (TypeError, ValueError):
+                continue
+        out.append(_video_row(r))
+    return out
+
+
+def add_community_post(video_id: str, kind: str, body: str, *, options: list[str] | None = None, image_path: str | None = None,
+                       post_on: str | None = None) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO community_posts (video_id, kind, body, options, image_path, post_on, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'todo', ?)",
+            (video_id, kind, body, json.dumps(options or []), image_path, post_on, _now_iso()))
+        return cur.lastrowid
+
+
+def get_community_posts(video_id: str | None = None, status: str | None = None) -> list[dict]:
+    sql, args = "SELECT * FROM community_posts WHERE 1=1", []
+    if video_id:
+        sql += " AND video_id = ?"; args.append(video_id)
+    if status:
+        sql += " AND status = ?"; args.append(status)
+    with get_conn() as conn:
+        rows = conn.execute(sql + " ORDER BY post_on, id", args).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["options"] = json.loads(d["options"]) if d.get("options") else []
+        out.append(d)
+    return out
+
+
+def mark_community_post_posted(post_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE community_posts SET status = 'posted', posted_at = ? WHERE id = ?", (_now_iso(), post_id))
 
 
 def save_goal_snapshot(day: str, subscribers: int | None, long_hours: float | None, short_hours: float | None, views_28d: int | None) -> None:

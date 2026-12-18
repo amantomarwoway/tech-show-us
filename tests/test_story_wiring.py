@@ -106,7 +106,7 @@ class StoryWriterTests(unittest.TestCase):
 
     def test_all_five_niches_are_enabled(self):
         from src.config import STORY_GENRES, STORY_RESEARCH_QUERIES, STORY_GENRE_HASHTAGS
-        self.assertEqual(set(STORY_GENRES), {"crime", "thriller", "suspense", "mystery", "horror"})
+        self.assertEqual(set(STORY_GENRES), {"blend", "crime", "thriller", "suspense", "mystery", "horror"})
         for g in STORY_GENRES:
             self.assertIn(g, STORY_RESEARCH_QUERIES)
             self.assertIn(g, STORY_GENRE_HASHTAGS)
@@ -315,18 +315,18 @@ class PlatformMetadataTests(unittest.TestCase):
         yt, fb = long["youtube"], long["facebook"]
         self.assertTrue(len(yt["title"]) <= 100 and "<" not in yt["title"] and ">" not in yt["title"])
         tags = yt["description"].strip().splitlines()[-1].split()
-        self.assertTrue(tags[0] == "#HeyDarky" and len(tags) <= 5)
+        self.assertTrue(tags[0] == "#ASMR" and len(tags) <= 5, tags)
         self.assertIn("fiction", yt["description"].lower())
         self.assertTrue(all(all(ord(c) < 128 for c in t) for t in yt["tags"]), "English/ASCII tags only")
         self.assertLessEqual(sum(len(t) + (2 if " " in t else 0) + 1 for t in yt["tags"]), 500)
         self.assertNotIn("youtu", fb["description"])
         sp = build_short_posts(self.story, self.research, {"hook": "The bell rang at 3 AM."}, "abc123XYZ")
-        self.assertEqual(sp["youtube"]["title"], "The bell rang at 3 AM. #Shorts")
+        self.assertEqual(sp["youtube"]["title"], "The bell rang at 3 AM. | ASMR Scary Story #Shorts")
         self.assertIn("https://youtu.be/abc123XYZ", sp["youtube"]["description"])
         ig = sp["instagram"]["caption"]
         self.assertTrue(len(ig) <= IG_CAPTION_LIMIT and "youtu" not in ig and "link in bio" in ig)
         ig_tags = [w for w in ig.split() if w.startswith("#")]
-        self.assertTrue(3 <= len(ig_tags) <= 8 and ig_tags[0] == "#HeyDarky")
+        self.assertTrue(8 <= len(ig_tags) <= 12 and ig_tags[0] == "#asmr", ig_tags)
 
 
 class DatabaseTests(unittest.TestCase):

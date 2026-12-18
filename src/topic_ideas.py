@@ -43,6 +43,25 @@ AUTOCOMPLETE_URL = "https://suggestqueries.google.com/complete/search"
 CHANNEL_FEED_URL = "https://www.youtube.com/feeds/videos.xml"
 LETTERS = "abcdefghilmnoprstw"
 
+PLACES = ("a gas station off Route 9 at 3 AM", "a 24-hour laundromat", "a school-bus stop on a foggy morning", "a roadside motel",
+          "a grocery store after closing", "a hospital night ward", "an interstate rest stop", "a church basement",
+          "a suburban cul-de-sac", "a small-town diner at closing time", "a self-storage facility", "a drive-through window at midnight",
+          "a public library after hours", "a Little League field at dusk", "a bowling alley after close")
+PEOPLE = ("the night-shift clerk", "the school-bus driver", "the mail carrier", "a night nurse", "the neighbor who waves every morning",
+          "a babysitter", "a long-haul trucker", "a security guard", "a pizza delivery driver", "the town sheriff",
+          "a substitute teacher", "a taxi driver")
+IMPOSSIBLE = ("a customer who died last year keeps paying for coffee", "the same stranger is in every camera frame a minute before he arrives",
+              "a voicemail arrives from tomorrow, in her own voice", "every clock stops at the same minute and something knocks",
+              "the building has one more floor than it should", "the town's population sign changes by one every night",
+              "someone has been living in the empty house across the street and knows her name", "a missing person's car idles outside with the radio on")
+
+
+def familiar_triad(rng: random.Random) -> str:
+    """A premise seed for the blended story: a FAMILIAR place + a FAMILIAR person + an IMPOSSIBLE event — what the viewer already
+    knows in their gut, plus the one thing that cannot be true. Title, description, thumbnail and story all make this one promise."""
+    return f"{rng.choice(PEOPLE).capitalize()} at {rng.choice(PLACES)}, where {rng.choice(IMPOSSIBLE)}"
+
+
 EVERGREEN = {
     "horror": [
         "a night shift at a remote gas station where the regular customers are not what they seem",
@@ -112,6 +131,7 @@ SEASONAL = {
     ]),
 }
 _SEED_PHRASES = {
+    "blend": ["asmr scary stories", "scary stories to fall asleep to", "true crime horror story"],
     "horror": ["true scary stories", "scary stories to tell", "rules for surviving"],
     "crime": ["police interrogation", "unsolved disappearance", "true crime stories"],
     "thriller": ["survival thriller", "stranded at night", "escape story"],
@@ -213,7 +233,8 @@ def competitor_outliers(channel_ids: list[str], *, now: datetime | None = None, 
 
 
 # --------------------------------------------------------------------------------------- the choice
-_ORIGINAL = "Write an ORIGINAL story: copy no existing title, plot, setting or character."
+_ORIGINAL = ("Write an ORIGINAL story built on a FAMILIAR place, a FAMILIAR person and an IMPOSSIBLE event: "
+             "copy no existing title, plot, setting or character.")
 
 
 def pick_premise(genre: str, research: dict | None = None, *, now: datetime | None = None,
@@ -222,10 +243,10 @@ def pick_premise(genre: str, research: dict | None = None, *, now: datetime | No
     Never raises: every live read is optional, and a failure falls back to an evergreen trope."""
     rng = rng or random.Random()
     now = now or datetime.now(timezone.utc)
-    evergreen = EVERGREEN.get(genre) or EVERGREEN["horror"]
+    evergreen = EVERGREEN.get(genre) or EVERGREEN["horror"]            # ("blend" builds a familiar-triad premise instead)
 
     def from_evergreen() -> dict:
-        trope = rng.choice(evergreen)
+        trope = familiar_triad(rng) if genre == "blend" else rng.choice(evergreen)
         return {"premise": f"{trope}. A familiar fear, told as one specific, realistic story with a twist the viewer will not "
                            f"predict. {_ORIGINAL}", "source": "evergreen", "signal": trope}
 

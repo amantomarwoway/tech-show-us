@@ -33,7 +33,6 @@ import argparse
 import json
 import logging
 import os
-import random
 import shutil
 import sys
 import time
@@ -48,6 +47,7 @@ from src.config import (
     ROOT_DIR,
     SHORT_LEAD_HOURS,
     SHORTS_PER_EPISODE_BY_SLOT,
+    DEFAULT_GENRE,
     STORY_GENRES,
     STORY_RESEARCH_QUERIES,
     STORY_YT_CATEGORY,
@@ -71,12 +71,18 @@ from src.platform_metadata import build_long_posts, build_short_posts
 from src.series_bible import new_bible, updated_bible
 from src.series_planner import plan_for_slot
 from src.story_pipeline import build_story_video
-from src.story_shorts import build_story_shorts
+from src.story_shorts import build_scripted_shorts, build_story_shorts
 from src.story_thumbnail import build_story_thumbnail
 from src.strategy import performance_brief
 from src.topic_ideas import pick_premise
 from src.topic_research import research_niche
 from src.youtube_uploader import add_to_playlist, append_to_description, ensure_playlist, upload_thumbnail, upload_video
+
+from src import community
+from src.config import AUTO_PUBLIC, PLAYLIST_DESCRIPTION, PLAYLIST_KEY, PLAYLIST_TITLE, YT_VISIBILITY
+from src.database import last_long_video, unlisted_videos, update_video_fields
+from src.database import mark_community_post_posted as db_mark_community_posted
+from src.youtube_uploader import set_privacy
 
 log = logging.getLogger("main_story")
 PENDING_DIR = ROOT_DIR / "pending"                    # Shorts waiting for their Instagram post (the workflow caches this)
@@ -114,42 +120,30 @@ def _research(genre: str) -> dict | None:
         return None
 
 
-def _schedulable(when: datetime | None) -> datetime | None:
-    """A slot time YouTube can still be given. If the build ran long and the slot is now less than 3 minutes
-    away (or already past), publishAt would be refused — so the video simply goes public right away."""
-    if when is None or when - datetime.now(timezone.utc) < timedelta(minutes=3):
-        return None
-    return when
-
-
-def _publish_youtube(path, post: dict, review: bool, publish_at: datetime | None = None) -> str:
-    """Upload to YouTube: private immediately in REVIEW_MODE, else private + publishAt so YouTube makes it
-    public at the slot (no publishAt = public at once). Raises on failure."""
-    publish_at = _schedulable(publish_at)
+def _publish_youtube(path, post: dict, review: bool) -> str:
+    """Upload to YouTube — NOT scheduled. Private in REVIEW_MODE, otherwise YT_VISIBILITY (unlisted by default: reachable by link, not
+    searchable, never recommended until it is made public: `python main_story.py make-public`). Raises on failure."""
     return upload_video(
         path, post["title"], post["description"], post["tags"],
-        privacy_status="private" if review else "public", category_id=STORY_YT_CATEGORY,
-        publish_at=None if review else publish_at,
+        privacy_status="private" if review else YT_VISIBILITY, category_id=STORY_YT_CATEGORY,
     )
 
 
-def _publish_short(path, posts: dict, review: bool, done: dict | None = None,
-                   publish_at: datetime | None = None, include_instagram: bool = True) -> dict:
-    """Publish one Short to YouTube + Facebook Reel (+ Instagram Reel). Platforms already present (truthy) in
-    `done` are NOT re-posted (retry safety: a retry must never create duplicates). With `publish_at`, YouTube
-    and Facebook are SCHEDULED for that moment. Returns {platform: id-or-None[, errors]}."""
+def _publish_short(path, posts: dict, review: bool, done: dict | None = None, only: set | None = None) -> dict:
+    """Publish one Short. `only` limits the platforms attempted ({"youtube"} at build time; None = every configured platform, which is
+    what the daily queue does for the Facebook Reel and the Instagram Reel). Platforms already present (truthy) in `done` are NOT re-posted
+    (retry safety: a retry must never create duplicates). Nothing is scheduled with a platform's own scheduler. Returns {platform: id-or-None}."""
     res = dict(done or {})
-    if not res.get("youtube"):
+    wants = lambda name: only is None or name in only
+    if wants("youtube") and not res.get("youtube"):
         try:
-            res["youtube"] = _publish_youtube(path, posts["youtube"], review, publish_at)
+            res["youtube"] = _publish_youtube(path, posts["youtube"], review)
         except Exception as e:
             log.error("YouTube Short upload failed: %s", e)
             res["youtube"], res["youtube_error"] = None, str(e)
-    if not res.get("facebook") and facebook_publisher.is_configured():
-        res["facebook"] = _safe("Facebook Reel", facebook_publisher.publish_reel, path,
-                                posts["facebook"]["description"], published=not review,
-                                scheduled_time=None if review else publish_at)
-    if include_instagram and not res.get("instagram") and instagram_publisher.is_configured():
+    if wants("facebook") and not res.get("facebook") and facebook_publisher.is_configured():
+        res["facebook"] = _safe("Facebook Reel", facebook_publisher.publish_reel, path, posts["facebook"]["description"], published=not review)
+    if wants("instagram") and not res.get("instagram") and instagram_publisher.is_configured():
         if review:
             res["instagram"] = "skipped (REVIEW_MODE)"
         else:
@@ -182,20 +176,36 @@ def _append_checklist(entries: list[str]) -> None:
         CHECKLIST_PATH.write_text(existing.rstrip("\n") + "\n" + "\n".join(new) + "\n", encoding="utf-8")
 
 
-def _channel_playlists(genre: str) -> list[str]:
-    """Ids of the channel-wide playlists every episode joins besides its own series playlist (2026 guides:
-    every video should sit in 3-4 playlists — they extend sessions and earn Browse / Suggested placements).
-    Created on first use and remembered in the database."""
-    out = []
-    for key, title in ((f"genre:{genre}", f"{genre.title()} Stories | Hey Darky"), ("all-episodes", "Every Episode | Hey Darky")):
-        pid = get_playlist(key)
-        if not pid:
-            pid = _safe(f"Playlist {key}", ensure_playlist, title, f"Narrated {genre} stories from Hey Darky.")
-            if pid:
-                set_playlist(key, pid)
+def _main_playlist() -> str | None:
+    """The channel's ONE playlist: every long video joins it, in publishing order, so a viewer who finishes one video rolls into the next with
+    autoplay instead of going back. Created on first use and remembered in the database."""
+    pid = get_playlist(PLAYLIST_KEY)
+    if not pid:
+        pid = _safe("Playlist", ensure_playlist, PLAYLIST_TITLE, PLAYLIST_DESCRIPTION)
         if pid:
-            out.append(pid)
-    return out
+            set_playlist(PLAYLIST_KEY, pid)
+    return pid
+
+
+def _append_end_screen_checklist(line: str) -> None:
+    """data/end_screen_checklist.md — YouTube's API cannot set end screens, so each new video adds one to-do: point the PREVIOUS video's end
+    screen at this one (Studio -> Content -> the video -> Editor -> End screen -> Add element -> Video)."""
+    path = ROOT_DIR / "data" / "end_screen_checklist.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text("# End-screen checklist\n\nThe YouTube API has no end screens. For each line: Studio -> Content -> open the FIRST video -> "
+                        "Editor -> End screen -> Add element -> Video -> choose the second video. Tick the line when done.\n\n", encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    if line.split(" -> ")[0] not in text:
+        path.write_text(text.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
+
+
+def _plan_community(story: dict, video_id: str, series_title: str, part_label: str, release: datetime) -> None:
+    """Prepare the Community-tab posts for this episode (the API cannot post them — see src/community.py)."""
+    from src.visual_generator import generate_scene_image
+    posts = community.plan_posts(story, video_id=video_id, series_title=series_title, part_label=part_label, release=release.date())
+    community.save_posts(posts, video_id, f"{series_title} — {part_label}", make_image=lambda concept, name: generate_scene_image(
+        f"{concept}, grainy 35mm film photography, dark moody low-key lighting, no text", name, 1080, 1080))
 
 
 def _slot_labels(slot_index: int) -> tuple[str, str]:
@@ -226,7 +236,7 @@ def run_build(force: bool = False) -> int:
     review = REVIEW_MODE
     plan = plan_for_slot(slot_index, now=now)
     series, part_no, mode = plan.series, plan.part_no, plan.mode
-    genre = series["genre"] if series else (os.getenv("STORY_GENRE") or random.choice(STORY_GENRES))
+    genre = series["genre"] if series else (os.getenv("STORY_GENRE") or DEFAULT_GENRE)
     if genre not in STORY_GENRES:
         raise ValueError(f"STORY_GENRE={genre!r} is not one of {STORY_GENRES}")
     next_when, next_label = _slot_labels(slot_index)
@@ -261,11 +271,8 @@ def run_build(force: bool = False) -> int:
     series_title = series["title"] if series else story["series"]["title"]
     meta_series = {"title": series_title}
 
-    step("Series playlist + thumbnail + per-platform metadata")
-    playlist_id = series.get("playlist_id") if series else None
-    if not playlist_id:
-        playlist_id = _safe("YouTube playlist", ensure_playlist, f"{series_title} | {CHANNEL_NAME}",
-                            (story.get("series") or {}).get("logline", ""))
+    step("Playlist + thumbnail + per-platform metadata")
+    playlist_id = _main_playlist()
     playlist_url = f"https://www.youtube.com/playlist?list={playlist_id}" if playlist_id else None
     previous = episodes_for_series(series["id"]) if series else []
     prev_id = previous[-1]["video_id"] if previous else None
@@ -278,7 +285,7 @@ def run_build(force: bool = False) -> int:
                                   desc_variant=variants["desc_variant"], tag_strategy=variants["tag_strategy"])
 
     step("Publish the episode: YouTube")
-    yt_long = _publish_youtube(long_path, long_posts["youtube"], review, slot_time)   # raises -> run fails (primary platform)
+    yt_long = _publish_youtube(long_path, long_posts["youtube"], review)   # raises -> run fails (primary platform)
     if thumb:
         _safe("Thumbnail upload", upload_thumbnail, yt_long, thumb)
 
@@ -298,28 +305,35 @@ def run_build(force: bool = False) -> int:
     record_story_upload(
         yt_long, long_posts["youtube"]["title"], story["pillar"], story.get("recurring_character_used", ""),
         kind="long", genre=genre, series_id=series_id, part_no=part_no, slot_index=slot_index,
-        publish_at=slot_time.isoformat(),
+        publish_at=slot_time.isoformat(), visibility="private" if review else YT_VISIBILITY,
         packaging={**variants, "thumb_text": thumb_text},
         meta=story_meta(story, series_title=series_title, part_no=part_no, mode=mode, prev_url=prev_url,
                         playlist_url=playlist_url, next_label=next_label))
-    log.info("YouTube episode: https://youtu.be/%s (goes public %s)", yt_long, "now/private (review)" if review else f"{slot_time:%Y-%m-%d %H:%M} UTC")
-    for pid in ([playlist_id] if playlist_id else []) + _channel_playlists(genre):
-        _safe("Add to playlist", add_to_playlist, pid, yt_long)
-    if prev_id:
-        _safe("Previous part's 'Next part' link", append_to_description, prev_id,
-              f"▶ Next: Part {part_no} — https://youtu.be/{yt_long}")
+    log.info("YouTube episode: https://youtu.be/%s (%s; slot %s UTC)", yt_long, "private (review)" if review else YT_VISIBILITY, f"{slot_time:%Y-%m-%d %H:%M}")
+    if playlist_id:
+        _safe("Add to playlist", add_to_playlist, playlist_id, yt_long)
+    last = last_long_video(exclude=yt_long)
+    if last:                                   # the previous long video: tell viewers (and the end-screen to-do) where to go next
+        _safe("Previous video's 'Next video' link", append_to_description, last["video_id"], f"▶ Next video: https://youtu.be/{yt_long}")
+        _safe("End-screen checklist", _append_end_screen_checklist, community.end_screen_line(
+            last["video_id"], last.get("title") or "", yt_long, long_posts["youtube"]["title"]))
 
     step("Publish the episode: Facebook")
     fb_long = _safe("Facebook long video", facebook_publisher.publish_long_video, long_path,
                     long_posts["facebook"]["title"], long_posts["facebook"]["description"],
-                    published=not review, scheduled_time=None if review else slot_time)
+                    published=not review)
 
     step("Shorts: render")
     want = SHORTS_PER_EPISODE_BY_SLOT[slot_index] if slot_index < len(SHORTS_PER_EPISODE_BY_SLOT) else 2
     part_label = "FINAL PART" if finished else f"PART {part_no}"
     # one banner for every platform: "related video" exists only on YouTube, so it points at the channel instead
-    shorts = build_story_shorts(assets, want, cta_text=f"FULL STORY: {part_label} ON YOUTUBE — {CHANNEL_NAME.upper()}",
-                                cta_seed=f"{series_id}|{part_no}", finale=finished, part_no=part_no)
+    banner = f"FULL STORY: {part_label} ON YOUTUBE — {CHANNEL_NAME.upper()}"
+    # Shorts have their OWN script (hook, loop, follow call) — see src/shorts_writer.py. Cutting them from the episode is the fallback.
+    shorts = _safe("Scripted Shorts", build_scripted_shorts, assets, story, want, banner, series_title=series_title,
+                   part_label=part_label.title(), part_no=part_no, finale=finished, brief=brief) or []
+    if not shorts:
+        log.warning("Scripted Shorts unavailable — cutting the Shorts from the episode instead")
+        shorts = build_story_shorts(assets, want, cta_text=banner, cta_seed=f"{series_id}|{part_no}", finale=finished, part_no=part_no)
     if not shorts:
         log.error("No Short could be rendered for this episode — the long video is already scheduled")
     short_times = schedule.next_short_slots(slot_time - timedelta(hours=SHORT_LEAD_HOURS), len(shorts), now=now)
@@ -332,13 +346,13 @@ def run_build(force: bool = False) -> int:
     for k, (short, when) in enumerate(zip(shorts, short_times)):
         posts = build_short_posts(story, research, short, yt_long, series=meta_series, part_no=part_no, mode=mode,
                                   playlist_url=playlist_url)
-        step(f"Shorts: publish #{k + 1} ({'now, private' if review else f'scheduled for {when:%a %d %b %H:%M} UTC'})")
-        res = _publish_short(short["path"], posts, review, publish_at=when, include_instagram=review)
+        step(f"Shorts: upload #{k + 1} to YouTube ({'private' if review else YT_VISIBILITY}); Facebook + Instagram go out {when:%a %d %b %H:%M} UTC")
+        res = _publish_short(short["path"], posts, review, only={"youtube"})
         if res.get("youtube"):
             record_story_upload(
                 res["youtube"], posts["youtube"]["title"], story["pillar"], story.get("recurring_character_used", ""),
                 kind="short", parent_video_id=yt_long, genre=genre, series_id=series_id, part_no=part_no,
-                slot_index=slot_index, publish_at=when.isoformat())
+                slot_index=slot_index, publish_at=when.isoformat(), visibility="private" if review else YT_VISIBILITY)
             checklist.append(f"- [ ] https://youtu.be/{res['youtube']} -> https://youtu.be/{yt_long} ({series_title}, {part_label.title()})")
         entry = {"n": k + 1, "goes_public": when.isoformat(), "published": res}
         if not review:
@@ -349,15 +363,33 @@ def run_build(force: bool = False) -> int:
         summary["shorts"].append(entry)
 
     _safe("Related-video checklist", _append_checklist, checklist)
+    _safe("Community posts", _plan_community, story, yt_long, series_title, part_label.title(), slot_time)
     (OUTPUT_DIR / "last_run.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     log.info("RUN COMPLETE: %s", json.dumps(summary, default=str))
     return 0
 
 
-def run_publish_queue() -> int:
-    """Post what is due. For scheduled Shorts YouTube and Facebook already have their ids (they publish by
-    themselves at the slot), so only Instagram is posted here — at the due time."""
+def run_make_public(only_due: bool = False) -> int:
+    """Flip every video the bot uploaded as UNLISTED to public (all of them, or with `only_due` those whose slot time has passed). Unlisted
+    videos are not searchable or recommended, so nothing is discovered until this runs: Actions -> Run workflow -> command make-public, or
+    AUTO_PUBLIC=1 to let the queue job do it at each slot."""
     init_db()
+    done = 0
+    for v in unlisted_videos(datetime.now(timezone.utc) if only_due else None):
+        if set_privacy(v["video_id"], "public"):
+            update_video_fields(v["video_id"], visibility="public")
+            done += 1
+            log.info("Made public: https://youtu.be/%s (%s)", v["video_id"], v.get("title"))
+    log.info("make-public: %d video(s) are now public", done)
+    return 0
+
+
+def run_publish_queue() -> int:
+    """Post what is due: the Facebook Reel and the Instagram Reel of each Short (the YouTube Short was uploaded when the episode was built),
+    one a day at its slot time; with AUTO_PUBLIC the videos whose slot has passed are also made public."""
+    init_db()
+    if AUTO_PUBLIC:
+        _safe("Auto-public", run_make_public, True)
     items = get_due_publish_items()
     if not items:
         log.info("Publish queue: nothing due.")
@@ -403,9 +435,18 @@ def main(argv=None) -> int:
     b.add_argument("--force", action="store_true", help="look two weeks ahead instead of the usual lead window")
     sub.add_parser("publish-queue", help="post what is due (Instagram)")
     sub.add_parser("schedule", help="print the slots, the stories and what is open")
+    sub.add_parser("make-public", help="make every unlisted video the bot uploaded public")
+    cd = sub.add_parser("community-done", help="mark a prepared Community post as posted")
+    cd.add_argument("post_id", type=int)
     args = parser.parse_args(argv)
     if args.command == "build":
         return run_build(args.force)
+    if args.command == "make-public":
+        return run_make_public()
+    if args.command == "community-done":
+        init_db()
+        db_mark_community_posted(args.post_id)
+        return 0
     return run_publish_queue() if args.command == "publish-queue" else run_schedule()
 
 

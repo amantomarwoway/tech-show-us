@@ -31,7 +31,7 @@ ENTRY_POINTS = ["main_story.py", "src/story_analytics_sync.py"]
 ALLOWED_ORPHANS: set[str] = set()   # module names (no .py) you consciously keep unconnected
 REQUIRED_STORY_SECRETS = [
     "GEMINI_API_KEY", "YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN",
-    "PIXABAY_API_KEY", "PEXELS_API_KEY", "POLLINATIONS_API_KEY", "FREESOUND_API_KEY",
+    "PIXABAY_API_KEY", "PEXELS_API_KEY", "FREESOUND_API_KEY",
     "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
     "FB_PAGE_ID", "FB_ACCESS_TOKEN", "IG_USER_ID",
 ]

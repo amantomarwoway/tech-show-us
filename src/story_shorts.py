@@ -161,3 +161,44 @@ def build_story_shorts(assets: dict, n: int = 2, cta_text: str | None = None, *,
         except Exception as e:
             log.error("Short %d failed to render: %s", k, e)
     return shorts
+
+
+def build_scripted_shorts(assets: dict, story: dict, n: int, cta_text: str | None = None, *, series_title: str = "", part_label: str = "",
+                          part_no: int = 1, finale: bool = False, brief: str = "") -> list[dict]:
+    """The Shorts of an episode from their OWN scripts (src/shorts_writer.py): each is written for a hook, a loop and a follow, has its
+    own voice, its own pictures (at most SHORT_IMAGES_PER_SHORT) and its own render. A Short that fails is skipped with an error log; if
+    NONE can be made, the caller falls back to build_story_shorts (cutting from the episode)."""
+    from src.config import SHORT_IMAGES_PER_SHORT
+    from src.shorts_writer import write_shorts
+    from src.story_pipeline import styled_prompt
+    from src.visual_generator import generate_scene_image
+
+    scripts = write_shorts(story, n=n, series_title=series_title, part_label=part_label, part_no=part_no, finale=finale, brief=brief)
+    shorts = []
+    for sc in scripts:
+        k = sc["index"]
+        try:
+            beats = sc["beats"]
+            bgm = story["beats"][0].get("bgm_keyword", "dark ambient drone") if story.get("beats") else "dark ambient drone"
+            for b in beats:
+                b["bgm_keyword"] = bgm
+            items = _synthesize_items(beats, assets.get("voice_map") or {}, prefix=f"short{k}_beat")
+            if not items:
+                raise RuntimeError("no beat could be voiced")
+            per = -(-len(items) // SHORT_IMAGES_PER_SHORT)                       # beats per picture (ceil)
+            images, cache = [], {}
+            for pos, item in enumerate(items):
+                g = pos // per
+                if g not in cache:
+                    cache[g] = generate_scene_image(styled_prompt(item["beat"]["visual_description"]), f"short{k}_{g}", SHORT_WIDTH, SHORT_HEIGHT)
+                images.append(cache[g])
+            path, _ = render_video(items, images, SHORT_WIDTH, SHORT_HEIGHT, f"{assets['slug']}-short{k}", is_short=True,
+                                   ass_name=f"short{k}.ass", end_cta=cta_text)
+            shorts.append({"path": path, "hook": sc["hook"], "duration": sum(it["duration"] for it in items), "kind": sc["kind"],
+                           "beats": [it["beat"]["beat_number"] for it in items], "spoken_cta": next((b["text"] for b in beats if b.get("cta")), None),
+                           "script": True, "loop_note": sc["loop_note"]})
+        except Exception as e:
+            log.error("Scripted Short %d failed: %s", k, e)
+    if not shorts:
+        raise RuntimeError("no scripted Short could be rendered")
+    return shorts

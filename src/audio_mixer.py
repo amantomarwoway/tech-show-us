@@ -29,6 +29,7 @@ from pathlib import Path
 
 from src.audio_fetcher import get_bgm, get_sfx
 from src.config import (
+    ROOM_TONE_DB,
     STORY_VOICE_CHAIN,
     STORY_ACTION_DB,
     STORY_AMBIENT_DB,
@@ -141,7 +142,7 @@ def _media_duration(path: Path) -> float:
         return 0.0
 
 
-def _peak_gain_db(path: Path, target_peak_db: float = -1.0) -> float:
+def _peak_gain_db(path: Path, target_peak_db: float = -1.0, chain: str = "") -> float:
     """dB gain that brings this file's loudest peak to target_peak_db
     (measured with ffmpeg volumedetect). 0 if it can't be measured."""
     # Measured AFTER the same mono->stereo conversion the mix applies: ffmpeg's
@@ -150,7 +151,7 @@ def _peak_gain_db(path: Path, target_peak_db: float = -1.0) -> float:
     # caught by measuring the actual mixed output.
     proc = subprocess.run(
         ["ffmpeg", "-hide_banner", "-vn", "-i", str(path),
-         "-af", "aformat=channel_layouts=stereo,volumedetect", "-f", "null", "-"],
+         "-af", "aformat=channel_layouts=stereo," + (chain + "," if chain else "") + "volumedetect", "-f", "null", "-"],
         capture_output=True, text=True,
     )
     m = re.search(r"max_volume:\s*(-?[\d.]+) dB", proc.stderr)
@@ -219,12 +220,17 @@ def mix_story_audio(
     input_args = ["-i", str(video_in)]
     # The voice-over is the 0 dB reference: peak-normalize it like every other
     # asset so "BGM at -22 dB" really means 22 dB below the narration's peak.
-    vo_norm = _peak_gain_db(video_in)
+    vo_norm = _peak_gain_db(video_in, chain=STORY_VOICE_CHAIN)     # measured AFTER the voice chain: compression and EQ move the peaks
     chains: list[str] = [
         f"[0:a]aresample=48000,aformat=channel_layouts=stereo,{STORY_VOICE_CHAIN},volume={vo_norm:.2f}dB[vo]"
     ]
     mix_labels = ["[vo]"]
     idx = 1
+    # a constant room tone under everything: whatever the music and effects do, a pause is never dead silence
+    input_args += ["-f", "lavfi", "-t", f"{total:.2f}", "-i", "anoisesrc=color=brown:amplitude=0.05:sample_rate=48000"]
+    chains.append(f"[{idx}:a]aformat=channel_layouts=stereo,volume={ROOM_TONE_DB}dB[room]")
+    mix_labels.append("[room]")
+    idx += 1
 
     # ---- BGM segments (crossfaded, summed into one bus) ----
     xf = STORY_BGM_CROSSFADE_SEC

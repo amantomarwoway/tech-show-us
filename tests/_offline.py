@@ -1,7 +1,6 @@
 """
 Importing this module makes any REAL network call from a unit test fail at once, as an ordinary
-requests.ConnectionError (the same thing an offline machine would raise), instead of silently reaching Pollinations,
-Cloudflare, AI Horde, Meta or Google from inside the pre-flight tests. Tests that need HTTP mock requests.get/post/request
+requests.ConnectionError (the same thing an offline machine would raise), instead of silently reaching Cloudflare, AI Horde, Meta or Google from inside the pre-flight tests. Tests that need HTTP mock requests.get/post/request
 themselves; those mocks replace the module-level functions and are unaffected by this guard.
 """
 import requests

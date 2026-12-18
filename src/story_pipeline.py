@@ -27,6 +27,7 @@ from src.audio_mixer import build_audio_timeline, mix_story_audio
 from src.caption_builder import build_story_captions
 from src.character_voices import assign_voices, voice_for_beat
 from src.config import (
+    HOOK_DOCTOR,
     VFX_FLICKER,
     VFX_JUMPSCARE,
     VFX_SCENE_FADE,
@@ -50,6 +51,8 @@ from src.config import (
     TEMP_DIR,
 )
 from src import cta_library
+from src.hooks import polish_hook
+from src.voice_actor import speak_beat
 from src.series_bible import appearance_map
 from src.story_writer import write_story
 from src.tts_engine import get_audio_duration_sec, synthesize_voiceover
@@ -128,7 +131,12 @@ def _synthesize_items(beats: list[dict], voice_map: dict, prefix: str = "story_b
         is_narration = beat.get("type") == "narration" or beat.get("speaker") == "narrator"
         try:
             rate, pitch = voice_delivery(beat, is_narration)
-            audio = synthesize_voiceover(beat["text"], f"{prefix}_{idx}.mp3", voice=voice, rate=rate, pitch=pitch)
+            try:
+                audio = speak_beat(beat["text"], f"{prefix}_{idx}", voice, rate, pitch, emotion=str(beat.get("emotion", "")),
+                                   whisper=(beat.get("delivery") == "whisper"), dialogue=not is_narration)
+            except Exception as e:                              # the expressive read is an upgrade, never a risk: fall back to a plain read
+                log.warning("Expressive read of beat %s failed (%s) — plain read instead", idx, e)
+                audio = synthesize_voiceover(beat["text"], f"{prefix}_{idx}.mp3", voice=voice, rate=rate, pitch=pitch)
             words = align_words(audio, beat["text"])  # aligned on the original, before padding
             pause = float(beat.get("pause_after_sec") or 0)
             audio = _to_exact_wav(audio, pause if pause >= 2.0 else 0.0)
@@ -141,7 +149,7 @@ def _synthesize_items(beats: list[dict], voice_map: dict, prefix: str = "story_b
 
 
 def prompt_for_beat(beat: dict, appearances: dict[str, str] | None) -> str:
-    """The beat's image prompt with the looks of the characters in it. Pollinations cannot remember a
+    """The beat's image prompt with the looks of the characters in it. An image generator cannot remember a
     face between images, but it can follow a concrete description: appending each present character's
     one-sentence appearance (from the series bible) keeps them recognisable across every image of every
     part. A character counts as present when they speak the beat or their full name / first name appears
@@ -177,15 +185,18 @@ def _cta_beat(prev: dict, text: str, kind: str) -> dict:
         "visual_description": prev.get("visual_description", ""), "emotion": "calm", "elements": [], "jumpscare": False,
         "bgm_keyword": prev.get("bgm_keyword", "dark ambient drone"), "sfx_keyword": "none", "sfx_kind": "none",
         "sfx_trigger_word": "", "pause_after_sec": 0, "scene_id": prev.get("scene_id"), "cta": kind,
+        "mode": prev.get("mode"), "delivery": "normal",
     }
 
 
 def add_cta_beats(story: dict, *, seed: str) -> dict:
-    """Insert the two mid-video calls to action as spoken narrator beats, always BETWEEN scenes (never inside a scene whose
-    beats were split from one):
-      * OPENING — right after the hook (the first ~4 beats): "stay until the end" gives a reason to keep watching;
+    """Insert the mid-video spoken lines as narrator beats, always BETWEEN scenes (never inside a scene whose beats were split
+    from one):
+      * ANCHOR  — right after the two hook beats: one line that says what this is in the words the audience searches for
+                  ("soft-spoken scary story ... headphones ... to fall asleep to"), inside the first 30 seconds;
+      * OPENING — after the hook: "stay until the end" gives a reason to keep watching;
       * MIDDLE  — about 42% in: a short like + comment ask while attention is high.
-    Returns {"opening": text, "middle": text}. The closing CTA is added separately by prepare_story_assets (outro)."""
+    Returns {"anchor": text, "opening": text, "middle": text}. The closing CTA is added separately by prepare_story_assets (outro)."""
     beats = story["beats"]
     if len(beats) < 12:
         return {}
@@ -196,11 +207,13 @@ def add_cta_beats(story: dict, *, seed: str) -> dict:
             i += 1
         return i
 
-    texts = {"opening": cta_library.opening_text(seed), "middle": cta_library.middle_text(seed)}
+    texts = {"anchor": cta_library.anchor_text(seed), "opening": cta_library.opening_text(seed), "middle": cta_library.middle_text(seed)}
     mid = boundary(int(len(beats) * 0.42))
     beats.insert(mid, _cta_beat(beats[mid - 1], texts["middle"], "middle"))      # later position first: indexes stay valid
-    opening = boundary(4)
+    opening = boundary(6)
     beats.insert(opening, _cta_beat(beats[opening - 1], texts["opening"], "opening"))
+    anchor = boundary(2)                                                           # right after the two hook beats
+    beats.insert(anchor, _cta_beat(beats[anchor - 1], texts["anchor"], "anchor"))
     for n, b in enumerate(beats, start=1):
         b["beat_number"] = n
     return texts
@@ -209,7 +222,7 @@ def add_cta_beats(story: dict, *, seed: str) -> dict:
 def image_groups(items: list[dict], max_images: int | None = None, hook_seconds: float | None = None) -> list[list[int]]:
     """Indices of the items that share one image: consecutive beats of the SAME scene (scene_id), at most
     IMAGE_REUSE_MAX_BEATS per image. A beat with no scene_id gets an image of its own. FLUX on Cloudflare's free
-    tier is limited to ~57 images a day and Pollinations bills per image, and a 30-second scene does not need a new
+    tier is limited to ~57 images a day, and a 30-second scene does not need a new
     picture every 10 seconds (the Ken Burns zoom alternates direction on every beat anyway).
 
     THE HOOK IS EXEMPT: during the first `hook_seconds` every beat gets its own picture (a new angle every few seconds
@@ -281,6 +294,7 @@ def prepare_story_assets(story: dict, *, voice_map: dict | None = None, appearan
             "visual_description": last["visual_description"], "emotion": "calm", "elements": [], "jumpscare": False,
             "bgm_keyword": last.get("bgm_keyword", "dark ambient drone"), "sfx_keyword": "none", "sfx_kind": "none",
             "sfx_trigger_word": "", "pause_after_sec": 0, "outro": True, "cta": "end", "scene_id": last.get("scene_id"),
+        "mode": last.get("mode"), "delivery": "normal",
         })
     log.info("Synthesizing %d beats...", len(story["beats"]))
     items = _synthesize_items(story["beats"], voice_map)
@@ -306,6 +320,8 @@ def build_vfx(items: list[dict]) -> list[dict]:
         sid, spec = beat.get("scene_id"), {}
         if VFX_SCENE_FADE and i > 0 and sid is not None and sid != prev_scene:
             spec["fade_in"] = True
+        if beat.get("genre_shift") and not beat.get("jumpscare"):
+            spec["shift"] = True                          # the genre just changed: a flash-cut the viewer's eye cannot miss
         if beat.get("jumpscare"):
             if VFX_JUMPSCARE:
                 trig = re.sub(r"[^a-z0-9']", "", str(beat.get("sfx_trigger_word") or "").lower())
@@ -367,6 +383,8 @@ def build_story_video(genre: str | None = None, premise: str = "", research: dic
                         part_no=part_no, mode=mode, planned_parts=planned_parts, brief=brief)
     log.info("Story: %r | pillar=%s | %d characters | %d beats",
              story.get("title"), story.get("pillar"), len(story["characters"]), len(story["beats"]))
+    if HOOK_DOCTOR:
+        polish_hook(story)                      # a second pass whose only job is to beat the opening (never fatal)
     seed = f"{(series or {}).get('id') or story.get('title', '')}|{part_no}"
     ctas = add_cta_beats(story, seed=seed)
     story["cta"] = {**ctas, "end_variant": cta_variant}

@@ -46,9 +46,10 @@ from src.config import (
     STORY_SPLIT_ABOVE_WORDS,
     STORY_UNIVERSE_TOWN,
 )
-from src.llm_client import generate_json
+from src.llm_client import GeminiUnavailable, generate_json
 from src.safety_words import safe_text, shorten_title, thumbnail_text
 from src.style_guard import check_style
+from src.config import DEFAULT_GENRE, GENRE_MODES, MIN_DISTINCT_MODES, MODE_MAX_WORDS, MODE_TARGET_WORDS
 from src.series_bible import merged_characters
 
 log = logging.getLogger(__name__)
@@ -60,9 +61,9 @@ HOOK_ELEMENTS = ("fear", "suspense", "curiosity", "mystery")
 HOOK_BEATS = 4
 
 STORY_PROMPT = """You are a screenwriter for the YouTube channel "{channel}", which tells original
-{genre} stories as narrated short films, released as MULTI-PART SERIES — a new part every week, like a
+{genre_label} as narrated short films, released as MULTI-PART SERIES — a new part every week, like a
 TV show. The audience is English-speaking viewers who love horror, crime, thriller, suspense and
-mystery stories and watch late at night. Viewers judge a part on ONE number: what percentage are still
+mystery stories and watch late at night, with headphones, often to fall asleep. Viewers judge a part on ONE number: what percentage are still
 watching at the end — and on whether they come back for the next part. Write for both.
 
 {premise_instruction}
@@ -87,6 +88,38 @@ forests, Midwest towns, New England harbors, diners, gas stations, sheriff's cru
 cul-de-sacs). Never describe non-Western settings, clothing or architecture.
 
 =====================================================================
+THE PROMISE: A FAMILIAR PLACE + A FAMILIAR PERSON + AN IMPOSSIBLE EVENT
+=====================================================================
+Every story is built on ONE promise the viewer already feels in their gut: a FAMILIAR PLACE they have stood in (a gas station at
+night, a laundromat, a school-bus stop, a motel, a grocery store after closing, a hospital night ward, a rest stop, a church
+basement, a suburban cul-de-sac), a FAMILIAR PERSON they know (the night-shift clerk, a school-bus driver, a mail carrier, a nurse,
+the neighbor who waves every morning, a babysitter, a trucker) and an IMPOSSIBLE EVENT that cannot be true (the customer who died
+last year paying for coffee, the bus that stops where no stop exists, the voicemail from tomorrow). Fill the "promise" object with
+exactly these three. The title, the description, the thumbnail and the first 30 seconds all make THIS promise and no other;
+the whole story circles it.
+
+=====================================================================
+ONE STORY, FIVE GENRES — AND THEY SWITCH EVERY 45-60 SECONDS
+=====================================================================
+This is not "a horror story" or "a crime story": it is ONE story that is, in turn, "horror" (dread, the impossible intruding),
+"crime" (police, evidence, an interrogation, a motive), "mystery" (clues, deduction, the viewer working it out), "suspense" (a
+ticking clock, a threat that waits) and "thriller" (a chase, danger, a decision under fire). Tag EVERY beat with "mode" = one of
+those five words. Change the mode about every {mode_min}-{mode_max} words of text (about 45-60 seconds of speech) and NEVER stay
+in one mode for more than {mode_cap} words; visit at least {min_modes} of the five modes in the part. A change of mode must be
+FELT: the first line of the new mode is short and brings a new texture (a new sound, a new kind of sentence, a new place), so the
+viewer's brain notices "this just turned into something else". Crime and mystery stretches contain real, fair, solvable clues.
+
+=====================================================================
+THE VOICE: SOFT-SPOKEN, ASMR-STYLE BEDTIME STORYTELLING
+=====================================================================
+Listeners wear headphones and often fall asleep to this. The narrator is intimate, soft and unhurried and speaks like a person:
+hesitations ("I... I didn't"), trailing off, half-sentences. Mark about 12% of the beats (the most intimate or creepiest) with
+"delivery": "whisper"; every other beat is "normal". Every beat has an AMBIENT bed (sfx_kind "ambient": rain, wind, crickets,
+fireplace, a fridge humming, night traffic) under the voice, and the music stays low ("low synth pad", "dark ambient drone").
+Write beats 1 and 2 as the HOOK only: the system speaks one short line right after them that tells the viewer what this is
+("a soft-spoken scary story ... headphones ... to fall asleep to"), because that audience searches for exactly those words.
+
+=====================================================================
 THE FIVE THINGS EVERY PART MUST DELIVER — woven through the WHOLE part, not crammed into one scene
 =====================================================================
 {elements_block}
@@ -100,9 +133,12 @@ and give the jumpscare beat an "action" sound effect (e.g. "woman scream", "door
 =====================================================================
 THE FIRST 30 SECONDS DECIDE EVERYTHING
 =====================================================================
-The first {hook_beats} beats are the HOOK. Open on the part's most shocking image, line or unanswered
-question (a flash-forward to the climax is fine, then continue from the start), so a viewer who
-watches only 30 seconds is already hooked. Tag those opening beats with at least two of: fear,
+The first {hook_beats} beats are the HOOK and the hook is the most important thing you write. BEAT 1 is ONE sentence of at most
+10 words that names the familiar place or person AND states the impossible fact as plain truth ("The customer at pump four had been
+dead for a year."): a statement, never a question, no "It was a dark night", no scene-setting, no greeting. BEAT 2 adds a second
+impossible detail or the first question the viewer must have answered. Beats 3-4 raise the stakes and promise the payoff
+("by morning, one of them would be gone"). A flash-forward to the climax is fine, then continue from the start. A viewer who
+watches only 30 seconds must already be hooked. Tag those opening beats with at least two of: fear,
 suspense, curiosity, mystery.
 
 =====================================================================
@@ -185,6 +221,9 @@ Return ONLY this JSON schema:
   "thumbnail_texts": ["2-3 words", "2-3 words", "2-3 words"],
   "description_hook": "two sentences, no spoilers",
   "engagement_question": "one question for the comments",
+  "promise": {{"place": "the familiar place", "person": "the familiar person", "incident": "the impossible event"}},
+  "community_post": {{"text": "a short, intriguing post for the YouTube Community tab, no spoilers", "image_concept": "one eerie still image for it"}},
+  "community_poll": {{"question": "a poll question about the story", "options": ["option 1", "option 2", "option 3"]}},
   "thumbnail_concept": "one specific dark atmospheric visual moment",
   "thumbnail_text": "2-3 words that do not repeat the title, or empty",
   "premise": "1-2 sentence premise of THIS part",
@@ -207,6 +246,8 @@ Return ONLY this JSON schema:
       "text": "the narration line or the character's spoken line",
       "visual_description": "specific cinematic image prompt for exactly this beat",
       "emotion": "e.g. tension, dread, relief",
+      "mode": "horror",
+      "delivery": "normal",
       "elements": ["suspense", "mystery"],
       "jumpscare": false,
       "bgm_keyword": "dark ambient drone",
@@ -530,6 +571,77 @@ def _normalize_packaging(story: dict) -> None:
     story["plan"] = plan if isinstance(plan, dict) else {}
 
 
+def _words(beat: dict) -> int:
+    return len(str(beat.get("text", "")).split())
+
+
+def check_modes(beats: list[dict]) -> str | None:
+    """None when the part is ONE story that moves through the five genres (see config.GENRE_MODES): every beat carries a mode, at
+    least MIN_DISTINCT_MODES of them are visited and no genre runs longer than MODE_MAX_WORDS (about 75 seconds). Otherwise
+    one sentence saying what to fix (fed back to the model)."""
+    modes = [b.get("mode") for b in beats]
+    if any(m not in GENRE_MODES for m in modes):
+        return 'every beat needs "mode": one of horror, crime, mystery, suspense, thriller'
+    if len(set(modes)) < MIN_DISTINCT_MODES:
+        return (f"the part visits only {len(set(modes))} of the five genres; it must visit at least {MIN_DISTINCT_MODES} of "
+                f"horror, crime, mystery, suspense, thriller, switching about every 45-60 seconds")
+    run, start = 0, 0
+    for i, b in enumerate(beats):
+        if i and modes[i] != modes[i - 1]:
+            run, start = 0, i
+        run += _words(b)
+        if run > MODE_MAX_WORDS:
+            return (f'the "{modes[i]}" genre runs for over {run} words (about {run * 60 // 130} seconds, from beat {start + 1}); '
+                    f"switch to a different genre at least every {MODE_MAX_WORDS} words")
+    return None
+
+
+def assign_modes(beats: list[dict]) -> None:
+    """Last-resort repair when the model never produced a valid genre pattern (the final retry): cycle through the five genres,
+    changing every ~MODE_TARGET_WORDS words. The structure is guaranteed; the match between a genre and its scene is not."""
+    order, k, run = list(GENRE_MODES), 0, 0
+    for b in beats:
+        if run >= MODE_TARGET_WORDS[0]:
+            k, run = k + 1, 0
+        b["mode"] = order[k % len(order)]
+        run += _words(b)
+
+
+def apply_mode_cues(story: dict) -> None:
+    """Make every genre change FELT: the first beat of a new genre is marked `genre_shift` (the video gets a flash-cut there) and, unless
+    the beat already has a sound effect of its own, a low cinematic hit lands on its first word (the audio alert)."""
+    prev = None
+    for i, b in enumerate(story.get("beats", [])):
+        if prev is not None and b.get("mode") != prev:
+            b["genre_shift"] = True
+            if b.get("sfx_kind") != "action" and not b.get("jumpscare"):
+                first = re.sub(r"[^A-Za-z0-9']", "", str(b.get("text", "")).split()[0] if str(b.get("text", "")).split() else "")
+                if first:
+                    b["sfx_keyword"], b["sfx_kind"], b["sfx_trigger_word"] = "deep cinematic hit", "action", first
+        prev = b.get("mode")
+
+
+def _normalize_blend(story: dict) -> None:
+    """The blended-story fields: each beat's mode and delivery, the promise, the Community-tab post and poll."""
+    for b in story.get("beats", []):
+        mode = _clean(b.get("mode")).lower()
+        b["mode"] = mode if mode in GENRE_MODES else None
+        b["delivery"] = "whisper" if "whisper" in _clean(b.get("delivery")).lower() else "normal"
+    prev = None
+    for b in story.get("beats", []):                       # a gap inherits the previous beat's genre (a split beat keeps its parent's)
+        b["mode"] = b["mode"] or prev
+        prev = b["mode"]
+    p = story.get("promise") if isinstance(story.get("promise"), dict) else {}
+    story["promise"] = {k: _clean(p.get(k)) for k in ("place", "person", "incident")}
+    post = story.get("community_post") if isinstance(story.get("community_post"), dict) else {}
+    story["community_post"] = {"text": _clean(post.get("text")) or _clean(story.get("description_hook")) or _clean(story.get("premise")),
+                               "image_concept": _clean(post.get("image_concept")) or _clean(story.get("thumbnail_concept"))}
+    poll = story.get("community_poll") if isinstance(story.get("community_poll"), dict) else {}
+    options = [o for o in (_clean(o) for o in (poll.get("options") if isinstance(poll.get("options"), list) else [])) if o][:4]
+    story["community_poll"] = {"question": _clean(poll.get("question")) or _clean(story.get("engagement_question")),
+                               "options": options if len(options) >= 2 else ["I'd run", "I'd investigate", "I'd call the police"]}
+
+
 def _normalize_story(story: dict) -> None:
     """Repair structure, then fill / clamp the audio-direction and emotion fields in place so a slightly
     sloppy LLM answer never costs a retry. Genuinely unusable stories are still rejected by _validate_story."""
@@ -561,6 +673,7 @@ def _normalize_story(story: dict) -> None:
         beat["pause_after_sec"] = 0.0 if pause < 2.0 else min(pause, STORY_MAX_PAUSE_SEC)
 
     _normalize_elements(story)
+    _normalize_blend(story)
     # Packaging rules: a phone-length title with monetization-safe wording, and thumbnail text that adds to the title
     # instead of repeating it (see src/safety_words.py).
     story["title_long"] = shorten_title(safe_text(_clean(story.get("title_long")) or _clean(story.get("title"))))
@@ -601,7 +714,8 @@ def _validate_story(story: dict, *, require_elements: bool = False, require_seri
     story["_computed_word_count"] = total_words
 
     if require_elements:
-        problem = check_elements(beats) or check_style(beats)
+        problem = (check_elements(beats) or check_style(beats)
+                   or (check_modes(beats) if story.get("genre") == "blend" else None))
         if problem:
             raise ValueError(problem)
     if require_series and not (story.get("series") or {}).get("title"):
@@ -662,6 +776,7 @@ def write_story(
     if continuing:
         genre = genre or series["genre"]
         pillar = pillar or series["pillar"]
+    genre = genre or DEFAULT_GENRE
     if genre not in STORY_GENRES:
         raise ValueError(f"Unknown genre {genre!r}; must be one of {STORY_GENRES}")
     if pillar is not None and pillar not in STORY_PILLARS:
@@ -682,7 +797,8 @@ def write_story(
                             "makes the next part unmissable.")
     else:
         premise_instruction = (f"Build the story around this premise/seed idea: {premise}" if premise else
-                               "Invent an original premise within this genre — avoid the most obvious cliché setup.")
+                               "Invent an original premise: a FAMILIAR place, a FAMILIAR person and an IMPOSSIBLE event — "
+                               "avoid the most obvious cliché setup.")
         if STORY_RECURRING_CHARACTERS and random.random() < STORY_RECURRING_CHARACTER_RATE:
             chosen = random.choice(STORY_RECURRING_CHARACTERS)
         recurring_character_instruction = (
@@ -699,6 +815,9 @@ def write_story(
     prompt = STORY_PROMPT.format(
         channel=CHANNEL_NAME,
         genre=genre,
+        genre_label=("ONE blended story (crime, horror, mystery and suspense woven together, switching genre every minute or so)"
+                     if genre == "blend" else f"{genre} stories"),
+        mode_min=MODE_TARGET_WORDS[0], mode_max=MODE_TARGET_WORDS[1], mode_cap=MODE_MAX_WORDS, min_modes=MIN_DISTINCT_MODES,
         premise_instruction=premise_instruction,
         research_block=_research_block(research),
         series_block=_series_block(mode, part_no, series, planned_parts or (series or {}).get("planned_parts", 0)),
@@ -741,8 +860,15 @@ def write_story(
                 story["characters"] = merged_characters(series.get("bible", {}), story.get("characters", []))
             _normalize_story(story)
             _normalize_series(story, mode)
+            if genre == "blend" and attempt == max_retries and check_modes(story.get("beats", [])):
+                log.warning("The model never produced a valid genre pattern — assigning the genre changes by rule")
+                assign_modes(story["beats"])
             _validate_story(story, require_elements=True, require_series=not continuing)
+            if genre == "blend":
+                apply_mode_cues(story)
             return story
+        except GeminiUnavailable:
+            raise                                       # the model is DOWN, not wrong: stop; the next scheduled run retries
         except Exception as e:
             last_err = e
             log.warning("Story attempt %d/%d failed: %s", attempt + 1, max_retries + 1, e)

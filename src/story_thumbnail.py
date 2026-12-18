@@ -85,6 +85,39 @@ def _compose(base: Path, text: str, out: Path, badge: str | None = None, rec: st
         quality -= 8
 
 
+def _glitch(img):
+    """Pattern-break #1: the picture is torn — a dozen horizontal bands slide sideways and the colour channels split hard — as if the
+    footage were corrupt. Deterministic (the same picture always tears the same way)."""
+    import random as _r
+    from PIL import ImageChops
+
+    w, h = img.size
+    rng = _r.Random(w * 31 + h)
+    out = img.copy()
+    for _ in range(12):
+        y, band = rng.randint(0, h - 40), rng.randint(14, 70)
+        shift = rng.choice((-1, 1)) * rng.randint(24, 90)
+        out.paste(ImageChops.offset(img.crop((0, y, w, min(h, y + band))), shift, 0), (0, y))
+    r, g, b = out.split()
+    return __import__("PIL.Image", fromlist=["Image"]).merge("RGB", (ImageChops.offset(r, 14, 0), g, ImageChops.offset(b, -14, 0)))
+
+
+def _spotlight(img):
+    """Pattern-break #2: everything is crushed to near-black except ONE lit spot, ringed in a thin red line — the eye goes straight to it
+    and the thumbnail reads as "look at THIS"."""
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+
+    w, h = img.size
+    cx, cy, r = int(w * 0.66), int(h * 0.48), int(w * 0.19)
+    mask = Image.new("L", (w, h), 40)
+    ImageDraw.Draw(mask).ellipse((cx - r, cy - r, cx + r, cy + r), fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(36))
+    lit = ImageEnhance.Contrast(ImageEnhance.Brightness(img).enhance(1.2)).enhance(1.25)
+    out = Image.composite(lit, ImageEnhance.Brightness(img).enhance(0.3), mask)
+    ImageDraw.Draw(out).ellipse((cx - r, cy - r, cx + r, cy + r), outline=(225, 25, 25), width=7)
+    return out
+
+
 def _film_look(img, style: str | None):
     """Found-footage treatment so a clean AI frame reads as raw footage at thumbnail size: a vignette for every look, and for the
     CCTV look a slight red/blue colour split, faint scanlines and grain. Pillow only (no numpy)."""
@@ -102,6 +135,10 @@ def _film_look(img, style: str | None):
         img = ImageChops.multiply(img, Image.merge("RGB", (lines, lines, lines)))
         noise = Image.effect_noise((w, h), 22).convert("RGB")
         img = Image.blend(img, ImageChops.add(img, noise, scale=2), 0.18)
+    if style == "glitch":
+        img = _glitch(img)
+    elif style == "spotlight":
+        img = _spotlight(img)
     small = Image.new("L", (64, 36))
     px = small.load()
     for y in range(36):

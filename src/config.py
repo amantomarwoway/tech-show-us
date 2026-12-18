@@ -54,6 +54,9 @@ GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
 GEMINI_PRIMARY_MODEL = os.getenv("GEMINI_PRIMARY_MODEL", "gemini-3.6-flash")
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.7-flash")
 # A full 15-20 minute story as JSON is ~10k tokens; the API default output cap can be far lower
+# "503 high demand" on Google's side often lasts several minutes: wait this many seconds between attempts on the SAME model (5 attempts,
+# ~9 minutes in all) before trying the fallback model. A first production run gave up after 35 seconds.
+GEMINI_OVERLOAD_WAITS = tuple(int(x) for x in os.getenv("GEMINI_OVERLOAD_WAITS", "20,45,90,150,240").split(",") if x.strip())
 GEMINI_MAX_OUTPUT_TOKENS = int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "32768"))
 
 # ---------------------------------------------------------------------------
@@ -69,22 +72,13 @@ PIPER_CONFIG_URL = f"{_PIPER_BASE}/{PIPER_FALLBACK_MODEL}.onnx.json"
 WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "tiny.en")
 
 # ---------------------------------------------------------------------------
-# Images (Pollinations -> Pexels -> Pixabay)
+# Images (Cloudflare FLUX -> AI Horde -> Pexels -> Pixabay)
 # ---------------------------------------------------------------------------
-POLLINATIONS_API_KEY_ENV = "POLLINATIONS_API_KEY"
-POLLINATIONS_BASE = "https://gen.pollinations.ai/image/"
-# The image model: FLUX.1 Schnell. "black-forest-labs/flux.1-schnell" is its canonical name in Pollinations'
-# catalog; "flux" is the short alias for the same model, tried second in case the long name is refused.
-# (Override with POLLINATIONS_MODELS="a,b".) Since 2026 gen.pollinations.ai needs an API key (anonymous = 401)
-# and may answer 402 when the account has no balance — a first real run got 402 on flux.
-POLLINATIONS_MODELS = tuple(m.strip() for m in os.getenv("POLLINATIONS_MODELS", "black-forest-labs/flux.1-schnell,flux").split(",") if m.strip())
-POLLINATIONS_BALANCE_URL = "https://gen.pollinations.ai/account/balance"
-
 # Cloudflare Workers AI — FLUX.1 [schnell] (Apache-2.0 open model) on Cloudflare's free tier: 10,000 neurons/day,
 # no credit card (it resets at 00:00 UTC). One default 1024x1024 image costs ~173 neurons => ~57 images a day, which
-# is why the bot reuses one image for every beat of a scene (IMAGE_REUSE_MAX_BEATS) and cuts its Shorts from the long
-# video's images instead of generating new ones. Needs two secrets: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN
-# (a token with Workers AI permission). Pollinations is tried first (exact aspect ratio, no daily cap) when it has balance.
+# is why the bot reuses one image for every beat of a scene (IMAGE_REUSE_MAX_BEATS) and caps an episode's pictures
+# (IMAGE_BUDGET_PER_EPISODE). Needs two secrets: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN
+# (a token with Workers AI permission).
 CLOUDFLARE_ACCOUNT_ID_ENV = "CLOUDFLARE_ACCOUNT_ID"
 CLOUDFLARE_API_TOKEN_ENV = "CLOUDFLARE_API_TOKEN"
 CLOUDFLARE_IMAGE_MODEL = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
@@ -101,23 +95,22 @@ CLOUDFLARE_TIMEOUT_SEC = 90
 AI_HORDE_API_KEY_ENV = "AI_HORDE_API_KEY"
 AI_HORDE_ANON_KEY = "0000000000"
 AI_HORDE_BASE = "https://aihorde.net/api/v2"
-AI_HORDE_SIZE = 576
-AI_HORDE_STEPS = 25
+AI_HORDE_SIZE = 512
+AI_HORDE_STEPS = 20
 AI_HORDE_POLL_SEC = 5
-AI_HORDE_MAX_WAIT_SEC = 240          # give up on ONE image after this long in the queue (the request is cancelled)
+AI_HORDE_MAX_ETA_SEC = 90            # refuse a job whose ESTIMATED wait is longer (anonymous queues can be 300 jobs deep)
+AI_HORDE_MAX_WAIT_SEC = 120          # give up on ONE image after this long in the queue (the request is cancelled)
 AI_HORDE_MAX_TOTAL_SEC = 3000        # ...and stop using the Horde for the run after ~50 minutes of waiting in total
-AI_HORDE_MAX_FAILURES = 3            # ...or after this many failed images in a row
+AI_HORDE_MAX_FAILURES = 2            # ...or after this many failed images in a row
 AI_HORDE_NEGATIVE = "text, watermark, signature, blurry, lowres, deformed, extra fingers, cartoon, anime, illustration"
 IMAGE_REUSE_MAX_BEATS = 3           # at most this many consecutive beats of ONE scene share one image
-IMAGE_BUDGET_PER_EPISODE = 45       # hard cap on generated images per episode (+1 thumbnail): 46 x ~173 = ~8,000 of the
+IMAGE_BUDGET_PER_EPISODE = 40       # hard cap on generated images per episode (+1 thumbnail): 46 x ~173 = ~8,000 of the
                                     # 10,000 free Cloudflare neurons a day. Over the cap, neighbouring scenes are merged.
-POLLINATIONS_TIMEOUT_SEC = 90
 PEXELS_API_KEY_ENV = "PEXELS_API_KEY"
 PEXELS_SEARCH_URL = "https://api.pexels.com/v1/search"
 PIXABAY_API_KEY_ENV = "PIXABAY_API_KEY"
 PIXABAY_SEARCH_URL = "https://pixabay.com/api/"
 PIXABAY_SLEEP_SEC = 0.6       # polite spacing between Pixabay calls
-POLLINATIONS_SLEEP_SEC = 1.0
 
 # ---------------------------------------------------------------------------
 # YouTube
@@ -136,41 +129,79 @@ YT_TITLE_LIMIT = 100
 CHANNEL_NAME = os.getenv("CHANNEL_NAME", "Hey Darky")
 STORY_LANGUAGE = "en"  # every title/description/tag/caption and the narration are English-only
 STORY_CHANNEL_HASHTAGS = ("#HeyDarky", "#Horror", "#Mystery", "#Thriller", "#Suspense", "#CrimeStory")
-STORY_GENRES = ("crime", "thriller", "suspense", "mystery", "horror")
+# ONE story, five genres. Since this version every story is a single blended story — crime, horror, mystery-solving, suspense
+# and thriller in turn — built around ONE promise a viewer already finds familiar: a familiar PLACE, a familiar PERSON and an
+# IMPOSSIBLE event. The title, description and thumbnail all make that one promise; the genres live inside the story and the
+# story switches genre every 45-60 seconds (a fresh jolt for the viewer's attention, announced by a sound and a visual cut).
+# The five old single genres stay valid so that stories already on air keep going.
+STORY_GENRES = ("blend", "crime", "thriller", "suspense", "mystery", "horror")
+DEFAULT_GENRE = "blend"
+GENRE_MODES = ("horror", "crime", "mystery", "suspense", "thriller")
+MODE_MAX_WORDS = 170                # at ~130 words a minute that is ~75 s: a genre must change before this many words
+MODE_TARGET_WORDS = (95, 145)       # the brief to the writer: 45-67 seconds per genre
+MIN_DISTINCT_MODES = 4              # an episode visits at least this many of the five genres
 STORY_GENRE_HASHTAGS = {
+    "blend": ("#ScaryStories", "#ASMRStories"),
     "horror": ("#HorrorStories", "#ScaryStories"),
     "crime": ("#CrimeStory", "#CrimeFiction"),
     "thriller": ("#ThrillerStory", "#Thriller"),
     "suspense": ("#Suspense", "#SuspenseStory"),
     "mystery": ("#MysteryStory", "#Mystery"),
 }
-# Search keywords. A new channel has no watch history, so YouTube matches it to searches through its text:
-# real English phrases US viewers type go in the title suffix, the first line of the description and the
-# first tags. Every phrase must be ACCURATE for these videos (narrated, illustrated fiction — never
-# "animated", never "true story").
+# Search anchors. The audience this channel serves — people who put on an ASMR / sleep-story video with headphones — types
+# these phrases into YouTube. A new channel has no watch history, so YouTube matches it to searches through its TEXT: the
+# anchors go in the title, in the first TWO lines of the description, in the first tags, and are SPOKEN in the first 30
+# seconds (YouTube indexes the transcript). They are only accurate if the video really is soft-spoken, ambient storytelling —
+# so the narrator is soft and every episode keeps an ambient sound bed (see ASMR_VOICE and the story prompt). Never claim
+# "animated" or "true story".
+ASMR_ANCHORS = ("asmr scary stories", "scary stories to fall asleep to", "soft spoken scary story", "asmr horror story",
+                "creepy asmr storytime", "asmr true crime story", "bedtime scary stories", "sleep story horror")
 STORY_TITLE_KEYWORD = {
-    "horror": "Scary Story", "crime": "Crime Story", "thriller": "Thriller Story",
-    "suspense": "Suspense Story", "mystery": "Mystery Story",
+    "blend": "ASMR Scary Story", "horror": "ASMR Scary Story", "crime": "ASMR Crime Story", "thriller": "ASMR Thriller Story",
+    "suspense": "ASMR Suspense Story", "mystery": "ASMR Mystery Story",
 }
 STORY_SEARCH_KEYWORDS = {
-    "horror": ("scary stories", "horror stories", "creepypasta", "scary story narration",
-               "scary stories to tell in the dark", "horror story time"),
-    "crime": ("true crime fiction", "crime stories", "fictional crime story", "crime story narration",
-              "murder mystery story", "detective story"),
-    "thriller": ("thriller stories", "psychological thriller", "thriller story narration",
-                 "suspense thriller", "survival thriller"),
-    "suspense": ("suspense stories", "suspense story narration", "scary suspense stories",
-                 "edge of your seat story", "suspense thriller"),
-    "mystery": ("mystery stories", "murder mystery", "unsolved mystery fiction",
-                "mystery story narration", "detective mystery story"),
+    "blend": ("asmr scary stories", "scary stories to fall asleep to", "soft spoken scary stories", "asmr horror story",
+              "creepy asmr storytime", "asmr true crime story", "scary story narration"),
+    "horror": ("asmr scary stories", "scary stories to fall asleep to", "horror stories", "creepypasta", "scary story narration",
+               "scary stories to tell in the dark"),
+    "crime": ("asmr true crime story", "true crime fiction", "crime stories", "fictional crime story", "crime story narration",
+              "detective story"),
+    "thriller": ("asmr thriller story", "thriller stories", "psychological thriller", "thriller story narration", "survival thriller"),
+    "suspense": ("asmr suspense story", "suspense stories", "suspense story narration", "edge of your seat story"),
+    "mystery": ("asmr mystery story", "mystery stories", "murder mystery", "unsolved mystery fiction", "detective mystery story"),
 }
 STORY_RESEARCH_QUERIES = {
+    "blend": "asmr scary story narration",
     "crime": "fictional crime story narration",
     "thriller": "thriller story narration",
     "suspense": "suspense story narration",
     "mystery": "mystery story narration",
     "horror": "scary horror story narration",
 }
+# Each platform gets its OWN hashtags (they are read differently): YouTube shows the first three above the title and wants
+# few; Facebook wants 3-5; Instagram rewards 10-15 niche tags.
+PLATFORM_HASHTAGS = {
+    "youtube": ("#ASMR", "#ScaryStories", "#ScaryStoriesToFallAsleepTo", "#SoftSpoken", "#Storytime"),
+    "facebook": ("#ScaryStories", "#ASMRStories", "#HorrorStory", "#CreepyStories", "#Storytime"),
+    "instagram": ("#asmr", "#asmrstories", "#scarystories", "#horrorstories", "#creepystories", "#storytime", "#asmrsleep",
+                  "#scarystorytime", "#horrorcommunity", "#crimestories", "#mysterystories", "#fyp"),
+}
+
+# ---------------------------------------------------------------------------
+# Publishing
+# ---------------------------------------------------------------------------
+# YouTube videos are uploaded UNLISTED and are NOT scheduled. Unlisted means: anyone with the link can watch, but the video is
+# not searchable and is never recommended — so nothing is discovered until it is made public. `python main_story.py make-public`
+# (Actions -> Run workflow -> command make-public) flips every unlisted video the bot uploaded to public in one go; with
+# AUTO_PUBLIC=1 the queue job does it by itself at each video's slot time. YT_VISIBILITY=public uploads public at once.
+YT_VISIBILITY = os.getenv("YT_VISIBILITY", "unlisted")
+AUTO_PUBLIC = os.getenv("AUTO_PUBLIC", "0") == "1"
+# ONE playlist for all long videos, in the order they were published: with autoplay a viewer rolls into the next video without
+# going back. (End screens and the Community tab have no public API — see README: the bot writes checklists for them.)
+PLAYLIST_KEY = "main"
+PLAYLIST_TITLE = "Hey Darky — ASMR Scary Stories (Watch In Order)"
+PLAYLIST_DESCRIPTION = "Soft-spoken scary stories to fall asleep to: crime, horror, mystery and suspense in one story. Headphones recommended."
 
 # ---------------------------------------------------------------------------
 # Story writing
@@ -241,7 +272,12 @@ THUMB_STYLES = (
                "small red-amber accent, eerie, no text"),
     ("flashlight", "a frightened person's half-lit face in the beam of a flashlight in total darkness, wide eyes, "
                    "high contrast, eerie, no text"),
+    ("glitch", "a corrupted found-footage still with a digital glitch tear across it, a lone figure standing where nobody should be, "
+               "high contrast, eerie, no text"),
+    ("spotlight", "a single harsh spotlight on one ordinary object or person in total darkness, everything else pitch black, eerie, no text"),
 )
+# Every look carries a VISUAL DISRUPTION (src/story_thumbnail.py): a feed of dark thumbnails is scrolled past on autopilot, so each one
+# breaks the pattern with one unexpected element — a colour split, a glitch tear, a single lit spot ringed in red.
 THUMB_REC_OVERLAY = True
 
 # ---------------------------------------------------------------------------
@@ -269,6 +305,7 @@ AUTO_FIRST_COMMENT = os.getenv("AUTO_FIRST_COMMENT", "1") == "1"   # post one di
 # The fiction is always ORIGINAL: a search phrase or a competitor's title is only a signal of what people want.
 # ---------------------------------------------------------------------------
 TOPIC_MIX = (0.70, 0.20, 0.10)
+HOOK_DOCTOR = os.getenv("HOOK_DOCTOR", "1") == "1"   # a second, focused LLM pass that tries to beat the story's opening
 TOPIC_OUTLIER_RATIO = 3.0           # a video this many times its channel's median views counts as an outlier
 TOPIC_OUTLIER_DAYS = 14             # ...if it is this recent
 TOPIC_OUTLIER_MIN_VIEWS = 1000
@@ -304,9 +341,15 @@ NARRATOR_TENSE_RATE, NARRATOR_TENSE_PITCH = "-15%", "-7Hz"
 NARRATOR_ACTION_RATE, NARRATOR_ACTION_PITCH = "+4%", "-3Hz"
 DIALOGUE_TENSE_RATE, DIALOGUE_TENSE_PITCH = "-7%", "-2Hz"
 DIALOGUE_ACTION_RATE, DIALOGUE_ACTION_PITCH = "+8%", "+1Hz"
-# Voice chain in the final mix (src/audio_mixer.py): sub-bass cut so small TV speakers do not boom, +3 dB of chest
-# warmth at 140 Hz, and a -3 dB shelf above 4.5 kHz that takes the sting out of "s" and "t" in earbuds at night.
-STORY_VOICE_CHAIN = "highpass=f=85,equalizer=f=140:t=q:w=1.2:g=3,highshelf=f=4500:g=-3"
+# Voice chain in the final mix (src/audio_mixer.py), tuned for close-mic ASMR listening on earbuds and small TV speakers: sub-bass cut
+# (a steep 4-pole cut at 85 Hz, so a TV speaker does not boom), +3.5 dB of warm chest around 150 Hz, a DE-ESSER that takes the sting out of "s" and
+# "t", a SOFT compressor (2.4:1, slow-ish attack) so whispers and normal lines sit at one comfortable level, a gentle shelf above 4.5 kHz,
+# and a very small, very short room echo that gives the voice an intimate "depth" without washing it out.
+STORY_VOICE_CHAIN = ("highpass=f=85,highpass=f=85,equalizer=f=150:t=q:w=0.9:g=3.5,deesser=i=0.35:m=0.5:f=0.5:s=o,"
+                     "acompressor=threshold=-21dB:ratio=2.4:attack=12:release=180:makeup=2:knee=6,highshelf=f=4500:g=-2,"
+                     "aecho=0.85:0.9:38|71:0.10|0.06")
+ROOM_TONE_DB = -46                  # a constant, barely audible room tone under the whole mix: a pause is never dead silence
+VOICE_ACTOR = os.getenv("VOICE_ACTOR", "1") == "1"        # phrase-by-phrase delivery, breaths, whispers (src/voice_actor.py)
 STORY_NARRATOR_RATE = os.getenv("STORY_NARRATOR_RATE", "-8%")
 STORY_NARRATOR_PITCH = os.getenv("STORY_NARRATOR_PITCH", "-5Hz")
 STORY_MALE_VOICES = (
@@ -352,6 +395,10 @@ BUILD_LEAD_DAYS = 4                 # an episode is produced when its weekly slo
 SLOT_MIN_LEAD_MINUTES = 180         # never schedule a slot closer than this: a build (~1-1.5 h) + uploads must fit before it
 # One Short per day: the three weekly episodes feed 3 + 2 + 2 = 7 Shorts.
 SHORTS_PER_EPISODE_BY_SLOT = (3, 2, 2)
+# Shorts have their OWN script (src/shorts_writer.py): short, standalone, written for a loop and for follows.
+SHORT_SCRIPT_WORDS = (50, 90)       # spoken words per Short (~22-35 s at a hushed pace)
+SHORT_SCRIPT_BEATS = (4, 8)
+SHORT_IMAGES_PER_SHORT = 3
 
 # ---------------------------------------------------------------------------
 # WHEN to publish. Slots are defined in US EASTERN local time (SLOT_TIMEZONE) so "Friday 8 PM"

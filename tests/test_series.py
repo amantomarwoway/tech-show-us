@@ -392,8 +392,8 @@ class SeriesMetadataTests(unittest.TestCase):
 
     def test_titles_carry_the_part_and_a_search_phrase_and_never_exceed_100(self):
         from src.platform_metadata import episode_title
-        self.assertEqual(episode_title(self.STORY, 2, "middle"), "I broke into a sealed panic room. Something was inside. (Part 2) | Scary Story")
-        self.assertTrue(episode_title(self.STORY, 7, "finale").endswith("(Final Part) | Scary Story"))
+        self.assertEqual(episode_title(self.STORY, 2, "middle"), "I broke into a sealed panic room. Something was inside. (Part 2) | ASMR Scary Story")
+        self.assertTrue(episode_title(self.STORY, 7, "finale").endswith("(Final Part) | ASMR Scary Story"))
         long = dict(self.STORY, title_long="x " * 60)
         t = episode_title(long, 3, "middle")
         self.assertLessEqual(len(t), 100); self.assertIn("(Part 3)", t)
@@ -405,10 +405,12 @@ class SeriesMetadataTests(unittest.TestCase):
                              prev_url="https://youtu.be/AAA", playlist_url="https://www.youtube.com/playlist?list=PL1", next_label="premieres Friday 8 PM ET")
         yt = p["youtube"]
         first = yt["description"].splitlines()[0]
-        self.assertEqual(first, "The Steel Vault — Part 2 | Scary Stories | Horror Stories"); self.assertLessEqual(len(first), 125)
+        self.assertEqual(first, "The Steel Vault — Part 2 | ASMR Scary Stories | Scary Stories To Fall Asleep To"); self.assertLessEqual(len(first), 125)
+        second = yt["description"].splitlines()[1]
+        self.assertTrue(all(k in second for k in ("Soft Spoken", "Creepy ASMR Storytime", "Headphones")), "line 2 carries anchors too")
         for needle in ("Previous part: https://youtu.be/AAA", "list=PL1", "Next: Part 3 premieres Friday 8 PM ET"):
             self.assertIn(needle, yt["description"])
-        self.assertEqual(yt["tags"][:3], ["hey darky", "scary stories", "horror stories"])
+        self.assertEqual(yt["tags"][:3], ["asmr scary stories", "scary stories to fall asleep to", "soft spoken scary story"])
         self.assertNotIn("youtu", p["facebook"]["description"], "no external links on Facebook")
         fin = build_long_posts(self.STORY, None, series={"title": "The Steel Vault"}, part_no=5, mode="finale", next_label="premieres x")["youtube"]["description"]
         self.assertNotIn("Next: Part", fin)
@@ -425,7 +427,8 @@ class SeriesMetadataTests(unittest.TestCase):
                               playlist_url="https://www.youtube.com/playlist?list=PL1")
         d = p["youtube"]["description"]
         self.assertIn("Full story (The Steel Vault — Part 2): https://youtu.be/LONG1", d); self.assertIn("list=PL1", d); self.assertIn("related video", d.lower())
-        self.assertIn("Part 2", p["instagram"]["caption"]); self.assertNotIn("youtu.be", p["instagram"]["caption"])
+        self.assertIn("Follow for the next part", p["instagram"]["caption"]); self.assertNotIn("youtu.be", p["instagram"]["caption"])
+        self.assertIn("Follow", p["facebook"]["description"]); self.assertNotEqual(p["facebook"]["description"], p["instagram"]["caption"])
 
 
 # ---------------------------------------------------------------- Shorts + thumbnail

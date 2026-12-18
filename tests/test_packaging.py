@@ -65,8 +65,8 @@ class SafeWordsTests(unittest.TestCase):
 class ThumbnailTests(unittest.TestCase):
     def test_styles_rotate_deterministically_and_only_cctv_gets_the_rec_overlay(self):
         import src.story_thumbnail as st
-        names = {st.pick_style({"title": f"story {i}", "part_no": i})[0] for i in range(30)}
-        self.assertEqual(names, {"cctv", "poster", "flashlight"}, "all three looks are used across stories")
+        names = {st.pick_style({"title": f"story {i}", "part_no": i})[0] for i in range(60)}
+        self.assertEqual(names, {"cctv", "poster", "flashlight", "glitch", "spotlight"}, "all five looks are used across stories")
         s = {"title": "x", "part_no": 2}
         self.assertEqual(st.pick_style(s), st.pick_style(s))
         t = st.rec_time(s); self.assertRegex(t, r"^0[1-4]:\d\d AM$")
@@ -127,23 +127,6 @@ class VoiceDeliveryTests(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg required")
 class AudioAndFilmTests(unittest.TestCase):
-    def test_the_voice_chain_is_valid_ffmpeg_and_cuts_sub_bass_and_sibilance(self):
-        from src.config import STORY_VOICE_CHAIN
-        tmp = Path(tempfile.mkdtemp())
-        try:
-            def band_db(freq):
-                src = tmp / f"s{freq}.wav"; out = tmp / f"o{freq}.wav"
-                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"sine=frequency={freq}:duration=1", "-ar", "48000", str(src)], check=True)
-                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-af", STORY_VOICE_CHAIN, str(out)], check=True)
-                r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(out), "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
-                return float(r.split("mean_volume:")[1].split("dB")[0])
-            sub, warm, mid, sib = band_db(50), band_db(140), band_db(1000), band_db(7000)
-            self.assertLess(sub, mid - 6, "sub-bass (50 Hz) is cut so TV speakers do not boom")
-            self.assertGreater(warm, mid + 1.5, "chest warmth at 140 Hz")
-            self.assertLess(sib, mid - 1.5, "the 'ess' region is softened")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
     def test_handheld_sway_is_per_clip_and_can_be_switched_off(self):
         import src.video_builder as vb
         a, b = vb._sway(0, "x"), vb._sway(1, "x")

@@ -57,7 +57,35 @@ class LlmClientTests(unittest.TestCase):
         with mock.patch.object(lc, "_get_client", return_value=client), mock.patch("time.sleep", side_effect=sleeps.append):
             self.assertEqual(lc.generate_text("p"), "recovered")
         self.assertEqual([m for m, _ in calls], [lc.GEMINI_PRIMARY_MODEL] * 2)
-        self.assertEqual(sleeps, [5])
+        self.assertEqual(sleeps, [lc.GEMINI_OVERLOAD_WAITS[0]])
+
+    def test_a_long_overload_is_waited_out_on_each_model_before_giving_up_as_an_outage(self):
+        # production: "503 high demand" on both models; the first version gave up after 35 seconds
+        import src.llm_client as lc
+        calls, sleeps = [], []
+        client = self._client([Exception("503 UNAVAILABLE high demand")] * 40, calls)
+        with mock.patch.object(lc, "_get_client", return_value=client), mock.patch("time.sleep", side_effect=sleeps.append):
+            with self.assertRaises(lc.GeminiUnavailable):
+                lc.generate_text("p")
+        n = len(lc.GEMINI_OVERLOAD_WAITS)
+        self.assertEqual([m for m, _ in calls], [lc.GEMINI_PRIMARY_MODEL] * (n + 1) + [lc.GEMINI_FALLBACK_MODEL] * (n + 1))
+        self.assertEqual(sleeps, list(lc.GEMINI_OVERLOAD_WAITS) * 2)
+        self.assertGreaterEqual(sum(lc.GEMINI_OVERLOAD_WAITS), 480, "several minutes per model, not seconds")
+
+    def test_an_outage_stops_story_writing_at_once_and_is_not_retried_as_a_bad_story(self):
+        import src.llm_client as lc
+        import src.story_writer as sw
+        calls = []
+        def boom(prompt, temperature=0.95):
+            calls.append(1); raise lc.GeminiUnavailable("All Gemini models failed")
+        with mock.patch.object(sw, "generate_json", side_effect=boom), mock.patch("src.pattern_analytics.suggest_next_pillar", return_value="locked_room"):
+            with self.assertRaises(lc.GeminiUnavailable):
+                sw.write_story("blend")
+        self.assertEqual(len(calls), 1, "no second and third attempt: the model is down, not wrong")
+        with mock.patch.object(lc, "generate_text", side_effect=lc.GeminiUnavailable("down")), mock.patch("time.sleep") as sl:
+            with self.assertRaises(lc.GeminiUnavailable):
+                lc.generate_json("p")
+        sl.assert_not_called()
 
     def test_json_mode_and_output_cap_are_requested(self):
         import src.llm_client as lc
@@ -154,86 +182,39 @@ class AlignerTests(unittest.TestCase):
 
 # ------------------------------------------------------------------ images
 class VisualGeneratorTests(unittest.TestCase):
+    """The stock-photo tail of the chain (the AI sources are covered in tests/test_images.py)."""
+
     def setUp(self):
         import src.visual_generator as vg
         self.vg = vg
         self.tmp = Path(tempfile.mkdtemp())
-        vg._pollinations_off_reason = None; vg._pollinations_notes_shown.clear()
         self.stack = [mock.patch.object(vg, "SCENES_DIR", self.tmp), mock.patch("time.sleep"),
-                      mock.patch.dict(os.environ, {"POLLINATIONS_API_KEY": "PK", "PEXELS_API_KEY": "XK", "PIXABAY_API_KEY": "BK"})]
+                      mock.patch.object(vg, "_cloudflare", return_value=None), mock.patch.object(vg, "_horde", return_value=None),
+                      mock.patch.dict(os.environ, {"PEXELS_API_KEY": "XK", "PIXABAY_API_KEY": "BK"})]
         for p in self.stack: p.start()
 
     def tearDown(self):
         for p in self.stack: p.stop()
-        self.vg._pollinations_off_reason = None; self.vg._pollinations_notes_shown.clear()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _png(self, w=400, h=300):
         from PIL import Image
         buf = io.BytesIO(); Image.effect_noise((w, h), 60).convert("RGB").save(buf, "PNG"); return buf.getvalue()
 
-    def test_pollinations_needs_its_key_and_returns_an_exact_size_image(self):
-        seen = []
-        def get(url, params=None, headers=None, timeout=None):
-            if "account/balance" in url: return _Resp(200, {"balance": 1.5})
-            seen.append((url, dict(headers or {}), params)); return _Resp(200, content=self._png())
-        with mock.patch("requests.get", side_effect=get):
-            path = self.vg.generate_scene_image("a lonely diner at night", 5, 640, 360)
-        self.assertEqual(seen[0][1]["Authorization"], "Bearer PK")
-        self.assertEqual(seen[0][2]["model"], "black-forest-labs/flux.1-schnell")
-        from PIL import Image
-        with Image.open(path) as im:
-            self.assertEqual(im.size, (640, 360))
-        self.assertEqual(path.name, "scene5.jpg")
-
-    def test_the_default_image_model_is_flux_schnell_with_its_short_alias_as_backup(self):
-        import src.config as cfg
-        self.assertEqual(cfg.POLLINATIONS_MODELS, ("black-forest-labs/flux.1-schnell", "flux"))
-
-    def test_without_a_key_pollinations_is_skipped_without_any_request(self):
-        with mock.patch.dict(os.environ, {"POLLINATIONS_API_KEY": ""}), mock.patch("requests.get", side_effect=AssertionError("no request without a key")):
-            self.assertIsNone(self.vg._pollinations("x", 320, 180))
-
-    def test_next_model_is_tried_when_the_first_is_refused(self):
-        models = []
-        def get(url, params=None, headers=None, timeout=None):
-            if "account/balance" in url: return _Resp(200, {})
-            models.append(params["model"]); return _Resp(402) if params["model"] == "flux" else _Resp(200, content=self._png())
-        with mock.patch("requests.get", side_effect=get), mock.patch.object(self.vg, "POLLINATIONS_MODELS", ("flux", "zimage")):
-            self.assertIsNotNone(self.vg._pollinations("x", 320, 180))
-        self.assertEqual(models[:2], ["flux", "zimage"])
-        self.assertIsNone(self.vg._pollinations_off_reason)
-
-    def test_no_pollen_balance_switches_pollinations_off_for_the_rest_of_the_run(self):
-        # a real run sent 70 doomed requests (401 then 402 per scene); now it stops after the first scene
-        image_calls = {"pollinations": 0}
-        def get(url, params=None, headers=None, timeout=None):
-            if "account/balance" in url: return _Resp(200, {"balance": 0})
-            if "pollinations" in url: image_calls["pollinations"] += 1; return _Resp(402)
-            if "pexels.com/v1/search" in url: return _Resp(200, {"photos": [{"src": {"large2x": "https://cdn/p.jpg"}}]})
-            return _Resp(200, content=self._png())
-        with mock.patch("requests.get", side_effect=get):
-            self.vg.generate_scene_image("old farmhouse porch light", 1, 320, 180)
-            first_scene_calls = image_calls["pollinations"]
-            self.vg.generate_scene_image("another scene", 2, 320, 180)
-        self.assertEqual(first_scene_calls, len(self.vg.POLLINATIONS_MODELS), "each model tried once on the first scene")
-        self.assertEqual(image_calls["pollinations"], first_scene_calls, "zero further Pollinations requests after the breaker tripped")
-        self.assertIn("402", self.vg._pollinations_off_reason)
-
-    def test_chain_falls_through_pollinations_pexels_pixabay_in_order(self):
+    def test_stock_photos_are_asked_in_order_pexels_then_pixabay_and_come_out_the_exact_size(self):
         order = []
         def get(url, params=None, headers=None, timeout=None):
-            if "account/balance" in url: return _Resp(200, {})
-            if "pollinations" in url: order.append("pollinations"); return _Resp(500)
             if "pexels.com/v1/search" in url: order.append("pexels"); return _Resp(403)
             if "pixabay.com/api" in url:
                 order.append("pixabay"); return _Resp(200, {"hits": [{"largeImageURL": "https://cdn/p.jpg"}]})
             order.append("download"); return _Resp(200, content=self._png())
         with mock.patch("requests.get", side_effect=get):
-            self.vg.generate_scene_image("old farmhouse porch light", 1, 320, 180)
-        self.assertEqual(order[0], "pollinations")
-        self.assertLess(order.index("pexels"), order.index("pixabay"))
-        self.assertEqual(order[-1], "download")
+            path = self.vg.generate_scene_image("old farmhouse porch light", 1, 320, 180)
+        self.assertEqual(order, ["pexels", "pixabay", "download"])
+        from PIL import Image
+        with Image.open(path) as im:
+            self.assertEqual(im.size, (320, 180))
+        self.assertEqual(path.name, "scene1.jpg")
 
     def test_all_sources_failing_raises_and_keywords_come_from_the_start_of_the_prompt(self):
         with mock.patch("requests.get", return_value=_Resp(500)):

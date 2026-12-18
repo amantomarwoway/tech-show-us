@@ -12,6 +12,7 @@ import textwrap
 import time
 from pathlib import Path
 
+from src.spoken_numbers import speak_numbers
 from src.config import (
     EDGE_TTS_VOICE,
     PIPER_CONFIG_URL,
@@ -29,7 +30,7 @@ def clean_for_speech(text: str) -> str:
     """Remove characters that break SSML or get read aloud ("asterisk", "hash"):
     markup symbols are dropped, '&' becomes 'and', stray angle brackets vanish,
     whitespace is collapsed."""
-    text = str(text or "")
+    text = speak_numbers(str(text or ""))              # "3:14 AM" -> "three fourteen A M", "#4" -> "number four", "$20" -> "twenty dollars"
     text = text.replace("&", " and ")
     text = re.sub(r"[<>*_#`~^|\\]", " ", text)
     return re.sub(r"\s+", " ", text).strip()

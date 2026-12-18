@@ -111,6 +111,8 @@ def _ken_burns_clip(image_path: Path, frames: int, out_path: Path, width: int, h
     if jump is not None:                                  # white flash + red/blue colour split for the first moments of the scare
         vf += (f",eq=brightness='0.55*gte(t,{jump:.3f})*lt(t,{jump + 0.07:.3f})':eval=frame"
                f",rgbashift=rh=-12:bh=12:enable='between(t,{jump:.3f},{jump + 0.4:.3f})'")
+    if vfx.get("shift"):                                  # a change of genre: a quick flash and colour split alerts the viewer
+        vf += ",eq=brightness='0.35*lt(t,0.09)':eval=frame,rgbashift=rh=-8:bh=8:enable='lt(t,0.3)'"
     if vfx.get("flicker"):                                # light that is not quite steady
         vf += ",eq=brightness='0.045*sin(37*t)*sin(5.3*t)':eval=frame"
     if vfx.get("fade_in"):                                # a new scene comes up out of the dark
@@ -180,12 +182,13 @@ def build_video(
               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(final)]
     if FILM_LOOK:
         # vignette (+ grain, if enabled) BEFORE the captions so the words stay clean. The gradient only darkens luma
-        # (chroma opacity 0), so colours keep their hue. Vignette PNG is full-range (centre = 255), so multiply leaves
-        # the centre untouched, no LUT compensation needed.
+        # (chroma opacity 0), so colours keep their hue.
         grain = f"noise=alls={FILM_GRAIN}:allf=t," if FILM_GRAIN > 0 else ""
         fc = (f"[2:v]format=yuv420p[vg];[0:v]{grade}format=yuv420p[base];"
               f"[base][vg]blend=c0_mode=multiply:c1_opacity=0:c2_opacity=0:shortest=1[mul];"
-              f"[mul]{grain}{captions}[v]")
+              # video luma is limited-range (white = 235, not 255), so "white" in the gradient would dim the CENTRE by 8%;
+              # this 256-entry lookup table (cheap) puts it back
+              f"[mul]lutyuv=y=clip(val*{255 / 235:.4f}\\,16\\,235)[lit];[lit]{grain}{captions}[v]")
         _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video_only), "-i", str(master_audio),
               "-loop", "1", "-i", str(_vignette_png(width, height)),
               "-filter_complex", fc, "-map", "[v]", "-map", "1:a:0", *encode])

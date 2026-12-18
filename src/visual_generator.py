@@ -1,26 +1,21 @@
 """
-One image per scene: Pollinations (AI) -> Cloudflare Workers AI FLUX.1-schnell (AI, free tier) -> AI Horde (AI,
-free, no signup) -> Pexels (stock) -> Pixabay (stock).
+One image per scene: Cloudflare Workers AI FLUX.1-schnell (AI, free tier) -> AI Horde (AI, free, no signup) -> Pexels
+(stock) -> Pixabay (stock).
 
 PRODUCTION LESSONS built in:
-  * Pollinations moved to gen.pollinations.ai: an API key is REQUIRED (anonymous
-    requests return 401) and each image spends pollen balance (HTTP 402 when empty).
-    A first real run showed 401/402 on every scene and all images came from stock
-    photos — hence the per-run circuit breaker below.
-  * Pexels intermittently 403s; Pixabay is the dependable stock fallback and is
-    spaced by PIXABAY_SLEEP_SEC to respect its rate limit.
-  * The stock fallbacks search on the FIRST few words of the prompt, which is why
-    the Western-culture suffix is appended at the END (see story_pipeline).
-  * Cloudflare Workers AI runs the open FLUX.1 [schnell] model free (10,000 neurons/day, ~57 full-size images),
-    needs CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, and always returns a 1024x1024 image — cover-cropped here to
-    the video's aspect ratio. Its daily allowance running out (or a rejected token) switches it OFF for the run and
-    the stock fallbacks take over. (Hugging Face Inference is NOT used: since 7 Oct 2026 free accounts get no credits.)
-  * AI Horde is the zero-setup AI fallback: community GPUs running open Stable Diffusion, anonymous key, ~50 s an image,
-    576x576 at most. It is used only when Pollinations and Cloudflare produced nothing; a job that waits too long is
-    cancelled, 3 failures in a row (or ~50 minutes of total waiting) switch it OFF for the run, and a "censored"
-    result (its NSFW filter) counts as a failed image so the next source answers.
-  * Pollinations' keyless classic URL is NOT used: an independent Sept-2026 test got one watermarked image and then a
-    payment request. Free Pollinations pollen now only comes from Quests at enter.pollinations.ai.
+  * Cloudflare Workers AI runs the open FLUX.1 [schnell] model free (10,000 neurons/day, ~57 full-size images), needs
+    CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, and always returns a 1024x1024 image — cover-cropped here to the
+    video's aspect ratio. A refused token (401/403) is DIAGNOSED in the log (invalid token vs missing Workers AI
+    permission vs wrong account id) and, like the daily allowance running out, switches it OFF for the run.
+  * AI Horde (community GPUs, open Stable Diffusion, anonymous key) is the zero-setup AI fallback: 512x512, 20 steps.
+    Anonymous queues can be hundreds of jobs deep, so a job whose ESTIMATED wait exceeds AI_HORDE_MAX_ETA_SEC is
+    cancelled at once (a first run lost 12 minutes waiting 4 x 240 s), 2 failures in a row switch it OFF for the run,
+    and a "censored" result counts as a failed image so the next source answers. A free registered key in
+    AI_HORDE_API_KEY gets better priority.
+  * Pexels intermittently 403s; Pixabay is the dependable stock fallback and is spaced by PIXABAY_SLEEP_SEC.
+  * The stock fallbacks search on the FIRST few words of the prompt, which is why the Western-culture suffix is
+    appended at the END (see story_pipeline).
+  * Hugging Face Inference is NOT used: since 7 Oct 2026 free accounts get no credits.
 Every image is cover-cropped to EXACTLY width x height so ffmpeg never sees a surprise size; the uncropped original
 is kept next to it as sceneN_src.jpg so Shorts can be re-framed to 9:16 from the full picture (reframe_image).
 Raises only if every source fails.
@@ -33,7 +28,6 @@ import random
 import re
 import time
 from pathlib import Path
-from urllib.parse import quote
 
 import requests
 from PIL import Image, ImageFilter
@@ -42,6 +36,7 @@ from src.config import (
     AI_HORDE_ANON_KEY,
     AI_HORDE_API_KEY_ENV,
     AI_HORDE_BASE,
+    AI_HORDE_MAX_ETA_SEC,
     AI_HORDE_MAX_FAILURES,
     AI_HORDE_MAX_TOTAL_SEC,
     AI_HORDE_MAX_WAIT_SEC,
@@ -63,12 +58,6 @@ from src.config import (
     PIXABAY_API_KEY_ENV,
     PIXABAY_SEARCH_URL,
     PIXABAY_SLEEP_SEC,
-    POLLINATIONS_API_KEY_ENV,
-    POLLINATIONS_BALANCE_URL,
-    POLLINATIONS_BASE,
-    POLLINATIONS_MODELS,
-    POLLINATIONS_SLEEP_SEC,
-    POLLINATIONS_TIMEOUT_SEC,
     REQUEST_TIMEOUT_SEC,
     SCENES_DIR,
 )
@@ -108,75 +97,13 @@ def _decode(content: bytes) -> Image.Image | None:
         return None
 
 
-_pollinations_off_reason: str | None = None   # circuit breaker, per run
-_pollinations_notes_shown: set[str] = set()
+_notes_shown: set[str] = set()
 
 
 def _note_once(key: str, level, msg: str, *args) -> None:
-    if key not in _pollinations_notes_shown:
-        _pollinations_notes_shown.add(key)
+    if key not in _notes_shown:
+        _notes_shown.add(key)
         log.log(level, msg, *args)
-
-
-def _log_pollinations_balance(api_key: str) -> None:
-    """One INFO line with the account balance so a 402 is diagnosable from the log."""
-    if "balance" in _pollinations_notes_shown:
-        return
-    _pollinations_notes_shown.add("balance")
-    try:
-        resp = requests.get(POLLINATIONS_BALANCE_URL, headers={"Authorization": f"Bearer {api_key}"}, timeout=15)
-        log.info("Pollinations account balance (HTTP %s): %s", resp.status_code, resp.text[:160])
-    except Exception as e:                      # purely informational — never let it break a run
-        log.info("Pollinations balance lookup failed: %s", e)
-
-
-def _pollinations(prompt: str, width: int, height: int) -> Image.Image | None:
-    """AI image from Pollinations. An API key is REQUIRED (anonymous requests get
-    401). Each model in POLLINATIONS_MODELS is tried in order. When every model
-    answers 401/402 the source is switched OFF for the rest of the run — no point
-    sending 70 more doomed requests — and the stock-photo fallbacks take over."""
-    global _pollinations_off_reason
-    key = os.environ.get(POLLINATIONS_API_KEY_ENV)
-    if not key:
-        _note_once("nokey", logging.WARNING, "%s is not set — Pollinations skipped, using stock photos", POLLINATIONS_API_KEY_ENV)
-        return None
-    if _pollinations_off_reason:
-        return None
-    _log_pollinations_balance(key)
-    url = f"{POLLINATIONS_BASE}{quote(prompt[:MAX_PROMPT_CHARS], safe='')}"
-    headers = {"Authorization": f"Bearer {key}"}
-    statuses = []
-    for model in POLLINATIONS_MODELS:
-        for attempt in (1, 2):                     # a 429 gets exactly one retry of the SAME model
-            time.sleep(POLLINATIONS_SLEEP_SEC)
-            params = {"width": width, "height": height, "model": model, "nologo": "true", "seed": random.randint(1, 10_000_000)}
-            try:
-                resp = requests.get(url, params=params, headers=headers, timeout=POLLINATIONS_TIMEOUT_SEC)
-            except requests.RequestException as e:
-                log.warning("Pollinations (%s) request error: %s", model, e)
-                break
-            if resp.status_code == 200:
-                img = _decode(resp.content)
-                if img is not None:
-                    return img
-                log.warning("Pollinations (%s) returned a non-image / tiny response", model)
-                break
-            if resp.status_code == 429 and attempt == 1:
-                retry_after = str((getattr(resp, "headers", None) or {}).get("Retry-After", "10"))
-                wait = min(int(retry_after) if retry_after.isdigit() else 10, 30)
-                log.warning("Pollinations (%s) rate-limited (429) — pausing %ds, then one retry", model, wait)
-                time.sleep(wait)
-                continue
-            statuses.append(resp.status_code)
-            log.warning("Pollinations (%s) HTTP %s", model, resp.status_code)
-            break
-        if 401 in statuses:
-            break                                  # a bad key fails for every model
-    if statuses and all(c in (401, 402) for c in statuses):
-        _pollinations_off_reason = "HTTP 401 (key rejected)" if 401 in statuses else "HTTP 402 (no pollen balance)"
-        log.error("Pollinations unavailable: %s — using Pexels/Pixabay stock photos for the rest of this run. "
-                  "Top up / check the balance at enter.pollinations.ai to get AI-generated scenes.", _pollinations_off_reason)
-    return None
 
 
 _cloudflare_off_reason: str | None = None     # circuit breaker, per run
@@ -214,17 +141,54 @@ def _cf_image(resp) -> Image.Image | None:
         return None
 
 
+def _cloudflare_credentials_problem(account: str, token: str) -> str | None:
+    """Mistakes that can be seen WITHOUT calling Cloudflare: the Account ID is exactly 32 hex characters, an API Token is a ~40
+    character string (a 37-character hex string is the old Global API Key, which does not work as a Bearer token)."""
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", account):
+        return (f"CLOUDFLARE_ACCOUNT_ID must be the 32-character Account ID (letters a-f and digits; Cloudflare dashboard -> your "
+                f"account -> right-hand column 'Account ID'), but it is {len(account)} characters long")
+    if re.fullmatch(r"[0-9a-fA-F]{37}", token):
+        return "CLOUDFLARE_API_TOKEN looks like the old Global API Key; create an API Token (My Profile -> API Tokens -> 'Workers AI' template)"
+    if len(token) < 30 or re.search(r"\s", token):
+        return "CLOUDFLARE_API_TOKEN is too short or contains spaces; paste the whole token again (no spaces or line breaks)"
+    return None
+
+
+def _diagnose_cloudflare(account: str, token: str, detail: str) -> str:
+    """After a 401/403: ask Cloudflare whether the TOKEN itself is valid, so the log says what to fix."""
+    headers = {"Authorization": f"Bearer {token}"}
+    base = CLOUDFLARE_API_BASE.rsplit("/accounts", 1)[0]
+    for url in (f"{base}/user/tokens/verify", f"{CLOUDFLARE_API_BASE}/{account}/tokens/verify"):
+        try:
+            r = requests.get(url, headers=headers, timeout=15)
+            body = r.json() if r.status_code == 200 else {}
+        except Exception:
+            continue
+        if body.get("success") and (body.get("result") or {}).get("status") == "active":
+            return ("the token is VALID but Cloudflare refuses Workers AI for it: edit the token and add 'Account > Workers AI > Read' "
+                    "(or recreate it from the 'Workers AI' template), and check that CLOUDFLARE_ACCOUNT_ID belongs to the SAME account "
+                    f"as the token. Cloudflare said: {detail}")
+    return ("Cloudflare does not accept this token at all (expired, revoked, wrong secret value or not an API Token). Create a new "
+            f"API Token from the 'Workers AI' template and update the secret. Cloudflare said: {detail}")
+
+
 def _cloudflare(prompt: str, width: int, height: int) -> Image.Image | None:
     """AI image from the open FLUX.1-schnell model on Cloudflare Workers AI (free: 10,000 neurons/day, no card).
     The model returns a fixed-size square, so `width`/`height` are not sent — _fit() crops it afterwards. A rejected
     token (401/403) or the daily allowance running out switches the source OFF for the rest of the run."""
     global _cloudflare_off_reason, _cloudflare_images
-    account, token = os.environ.get(CLOUDFLARE_ACCOUNT_ID_ENV), os.environ.get(CLOUDFLARE_API_TOKEN_ENV)
+    account = (os.environ.get(CLOUDFLARE_ACCOUNT_ID_ENV) or "").strip()      # a secret pasted with a newline is the classic 401
+    token = (os.environ.get(CLOUDFLARE_API_TOKEN_ENV) or "").strip()
     if not (account and token):
         _note_once("cf-nokey", logging.INFO, "Cloudflare FLUX not configured (%s / %s) — skipped",
                    CLOUDFLARE_ACCOUNT_ID_ENV, CLOUDFLARE_API_TOKEN_ENV)
         return None
     if _cloudflare_off_reason:
+        return None
+    problem = _cloudflare_credentials_problem(account, token)
+    if problem:
+        _cloudflare_off_reason = problem
+        log.error("Cloudflare FLUX not used: %s", problem)
         return None
     url = f"{CLOUDFLARE_API_BASE}/{account}/ai/run/{CLOUDFLARE_IMAGE_MODEL}"
     headers = {"Authorization": f"Bearer {token}"}
@@ -259,6 +223,8 @@ def _cloudflare(prompt: str, width: int, height: int) -> Image.Image | None:
         else:
             log.warning("Cloudflare FLUX HTTP %s: %s", resp.status_code, detail)
             return None
+        if resp.status_code in (401, 403):
+            _cloudflare_off_reason += " — " + _diagnose_cloudflare(account, token, detail)
         log.error("Cloudflare FLUX unavailable: %s — stock photos take over for the rest of this run.", _cloudflare_off_reason)
         return None
     return None
@@ -339,6 +305,8 @@ def _horde(prompt: str, width: int, height: int) -> Image.Image | None:
             reason = "the job faulted"
         elif check.get("is_possible") is False:
             reason = "no worker can serve this request"
+        elif (check.get("wait_time") or 0) > AI_HORDE_MAX_ETA_SEC:
+            reason = f"estimated wait {check.get('wait_time')}s is over {AI_HORDE_MAX_ETA_SEC}s (queue position {check.get('queue_position')})"
         elif waited >= AI_HORDE_MAX_WAIT_SEC:
             reason = f"still queued after {waited}s (position {check.get('queue_position')})"
         if reason:
@@ -458,8 +426,7 @@ def generate_scene_image(
     """Returns the path of a width x height JPEG (the uncropped original is saved beside it as *_src.jpg).
     Raises if all sources fail."""
     dest = SCENES_DIR / f"scene{scene_number}.jpg"
-    sources = (("Pollinations", _pollinations), ("Cloudflare FLUX", _cloudflare), ("AI Horde", _horde),
-               ("Pexels", _pexels), ("Pixabay", _pixabay))
+    sources = (("Cloudflare FLUX", _cloudflare), ("AI Horde", _horde), ("Pexels", _pexels), ("Pixabay", _pixabay))
     for name, source in sources:
         img = source(visual_prompt, width, height)
         if img is not None:

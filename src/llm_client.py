@@ -18,6 +18,7 @@ import re
 import time
 
 from src.config import (
+    GEMINI_OVERLOAD_WAITS,
     GEMINI_API_KEY_ENV,
     GEMINI_FALLBACK_MODEL,
     GEMINI_MAX_OUTPUT_TOKENS,
@@ -44,6 +45,11 @@ def _is_quota_exhausted(exc: Exception) -> bool:
     return any(h in msg for h in _QUOTA_EXHAUSTED_HINTS)
 
 
+class GeminiUnavailable(RuntimeError):
+    """Every Gemini model failed (overloaded, out of quota, down). An OUTAGE, not a bad answer: callers must not retry it as if the model
+    had written something invalid — the run stops and the next scheduled run tries again."""
+
+
 def _is_transient(exc: Exception) -> bool:
     msg = str(exc).lower()
     return any(h in msg for h in _TRANSIENT_HINTS)
@@ -61,8 +67,9 @@ def generate_text(
         config["response_mime_type"] = "application/json"
     last_err = None
 
+    waits = tuple(GEMINI_OVERLOAD_WAITS) or (5,)
     for model in (GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL):
-        for attempt in range(max_retries):
+        for attempt in range(len(waits) + 1):
             try:
                 response = client.models.generate_content(model=model, contents=prompt, config=config)
                 text = getattr(response, "text", None)
@@ -74,16 +81,15 @@ def generate_text(
                 if _is_quota_exhausted(e):
                     log.warning("Gemini model %s quota exhausted — moving to fallback immediately: %s", model, e)
                     break
-                if _is_transient(e) and attempt < max_retries - 1:
-                    wait = min(20, 5 * (2 ** attempt))
+                if _is_transient(e) and attempt < len(waits):
                     log.warning("Gemini %s overloaded (attempt %d/%d): %s — retrying in %ds",
-                                model, attempt + 1, max_retries, e, wait)
-                    time.sleep(wait)
+                                model, attempt + 1, len(waits) + 1, e, waits[attempt])
+                    time.sleep(waits[attempt])
                     continue
                 log.warning("Gemini model %s failed: %s", model, e)
                 break
 
-    raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
+    raise GeminiUnavailable(f"All Gemini models failed. Last error: {last_err}")
 
 
 def _parse_json(text: str):
@@ -113,6 +119,8 @@ def generate_json(prompt: str, *, temperature: float = 0.8, max_retries: int = 2
         try:
             return _parse_json(generate_text(prompt, temperature=temperature, json_mode=True))
         except Exception as e:
+            if isinstance(e, GeminiUnavailable):
+                raise                                   # an outage already waited for minutes: do not wait again, fail the run cleanly
             last_err = e
             log.warning("generate_json attempt %d/%d failed: %s", attempt + 1, max_retries, e)
             if attempt < max_retries - 1 and isinstance(e, RuntimeError):

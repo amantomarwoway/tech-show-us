@@ -4,9 +4,11 @@ comment, the goal tracker, the Analytics reports, the CTAs (long + Shorts), pack
 Analytics / YouTube are replaced by fakes; the offline guard blocks anything else.
 """
 from tests import _offline  # noqa: F401  (blocks real network access in unit tests)
+import os
 import random
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -167,7 +169,7 @@ class RepackageTests(DbCase):
         self.assertEqual(bt.call_args.kwargs["style"], "poster"); up.assert_called_once_with("V", thumb)
         sent = uv.call_args.kwargs
         self.assertIn("Something stood outside the vault for hours", sent["title"]); self.assertIn("(Part 1)", sent["title"])
-        self.assertTrue(sent["description"].splitlines()[2].startswith("Who do you trust?"), "the description now opens with the question variant")
+        self.assertTrue(sent["description"].splitlines()[3].startswith("Who do you trust?"), "after the two anchor lines the description opens with the question variant")
         self.assertEqual((res["title_formula"], res["thumb_style"]), ("anomaly", "poster"))
         self.assertNotIn(res["thumb_text"].split()[0] if res["thumb_text"] else "§", sent["title"].upper().split(), "thumbnail words never repeat the title")
 
@@ -244,11 +246,13 @@ class CtaAndWritingTests(unittest.TestCase):
         import src.story_pipeline as sp
         story = {"beats": self._beats()}; texts = sp.add_cta_beats(story, seed="s|2")
         cta = [(i, b["cta"]) for i, b in enumerate(story["beats"]) if b.get("cta")]
-        self.assertEqual([k for _, k in cta], ["opening", "middle"])
+        self.assertEqual([k for _, k in cta], ["anchor", "opening", "middle"])
         for i, _ in cta:
             self.assertNotEqual(story["beats"][i + 1]["scene_id"], story["beats"][i]["scene_id"], "never inside a split scene")
         self.assertIn("end", texts["opening"].lower()); self.assertIn("like", texts["middle"].lower())
-        self.assertEqual([b["beat_number"] for b in story["beats"]], list(range(1, 43)))
+        self.assertTrue({"headphones", "scary story"} <= {w for w in ("headphones", "scary story") if w in texts["anchor"].lower()}, "the spoken line carries the search words")
+        self.assertLess(cta[0][0], 4, "right after the two hook beats, inside the first 30 seconds")
+        self.assertEqual([b["beat_number"] for b in story["beats"]], list(range(1, 44)))
         self.assertEqual(sp.add_cta_beats({"beats": self._beats(8)}, seed="x"), {}, "a very short story gets none")
         from src import cta_library as c
         self.assertGreater(len({c.opening_text(f"s{i}|1") for i in range(10)}), 1)
@@ -314,8 +318,8 @@ class CtaAndWritingTests(unittest.TestCase):
         a = build_long_posts(story, None, series={"title": "S"}, part_no=1, mode="opening", formula="rule", desc_variant="question", tag_strategy="core")["youtube"]
         b = build_long_posts(story, None, series={"title": "S"}, part_no=1, mode="opening", formula="anomaly", desc_variant="teaser", tag_strategy="specific")["youtube"]
         self.assertTrue(a["title"].startswith("They gave me four rules")); self.assertTrue(b["title"].startswith("Something stood outside"))
-        self.assertIn("Who do you trust?", a["description"].splitlines()[2]); self.assertIn("In this part: A clerk locks in.", b["description"])
-        self.assertEqual(a["tags"][1], "scary stories"); self.assertEqual(b["tags"][1], "vault story")
+        self.assertIn("Who do you trust?", a["description"].splitlines()[3]); self.assertIn("In this part: A clerk locks in.", b["description"])
+        self.assertEqual(a["tags"][0], "asmr scary stories"); self.assertEqual(b["tags"][0], "asmr scary stories"); self.assertIn("vault story", b["tags"][:6])
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg required")
@@ -364,13 +368,40 @@ class VfxTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_the_queue_and_analytics_jobs_import_with_only_the_light_dependencies(self):
+        """The queue / make-public / analytics jobs install only requests, Pillow and the Google API client: nothing they import at start-up
+        may need speech, ML or Gemini libraries (that would fail the job on a clean runner)."""
+        code = (
+            "import sys, importlib.abc\n"
+            "HEAVY = {'edge_tts','faster_whisper','numpy','torch','whisper','pydub','scipy','imageio','ctranslate2','onnxruntime','av'}\n"
+            "class Block(importlib.abc.MetaPathFinder):\n"
+            "    def find_spec(self, name, path, target=None):\n"
+            "        if name.split('.')[0] in HEAVY or name == 'google.genai' or name.startswith('google.genai.'):\n"
+            "            raise ImportError(name + ' is not installed in the light environment')\n"
+            "sys.meta_path.insert(0, Block())\n"
+            "import main_story, src.story_analytics_sync\n")
+        root = Path(__file__).resolve().parent.parent
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=root, env={**os.environ, "PYTHONPATH": str(root)})
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+
+    def test_the_build_workflow_offers_make_public_and_passes_the_visibility_settings(self):
+        import yaml
+        root = Path(__file__).resolve().parent.parent
+        d = yaml.safe_load((root / ".github/workflows/run-story-bot.yml").read_text())
+        self.assertEqual((d.get("on") or d.get(True))["workflow_dispatch"]["inputs"]["command"]["options"], ["build", "publish-queue", "make-public"])
+        text = (root / ".github/workflows/run-story-bot.yml").read_text()
+        for needle in ("YT_VISIBILITY", "AUTO_PUBLIC", "data/community_posts.md", "data/end_screen_checklist.md", "REVIEW_MODE: ${{ vars.REVIEW_MODE || '0' }}"):
+            self.assertIn(needle, text)
+        self.assertNotIn("POLLINATIONS", text)
+
     def test_the_analytics_workflow_has_what_re_packaging_needs(self):
         import yaml
         root = Path(__file__).resolve().parent.parent
         d = yaml.safe_load((root / ".github/workflows/story-analytics.yml").read_text())
         step = next(s for s in d["jobs"]["sync"]["steps"] if s.get("name", "").startswith("Sync analytics"))
-        for name in ("YT_REFRESH_TOKEN", "POLLINATIONS_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "AI_HORDE_API_KEY"):
+        for name in ("YT_REFRESH_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "AI_HORDE_API_KEY"):
             self.assertIn(name, step["env"])
+        self.assertNotIn("POLLINATIONS_API_KEY", step["env"], "Pollinations is gone")
         self.assertIn("python -m src.story_analytics_sync", step["run"])
         self.assertTrue(any("fonts-dejavu" in s.get("run", "") for s in d["jobs"]["sync"]["steps"]), "thumbnails need a font")
 

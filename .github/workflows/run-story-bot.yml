@@ -181,7 +181,11 @@ jobs:
         run: |
           git config user.name "heydarky-bot"
           git config user.email "bot@heydarky.local"
-          git add data/words.db data/related_video_checklist.md data/end_screen_checklist.md data/community_posts.md data/community || true
+          # one `git add` per path: a single `git add a b c` aborts with "fatal: pathspec did not match" when ONE of them does not exist
+          # (a first run has no checklist yet), and then NOTHING — not even the database — would be committed
+          for f in data/words.db data/related_video_checklist.md data/end_screen_checklist.md data/community_posts.md data/community; do
+            if [ -e "$f" ]; then git add "$f"; fi
+          done
           git diff --staged --quiet || git commit -m "db: story bot $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git pull --rebase || true
           git push || true

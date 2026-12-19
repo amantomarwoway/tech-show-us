@@ -133,7 +133,7 @@ def _synthesize_items(beats: list[dict], voice_map: dict, prefix: str = "story_b
             rate, pitch = voice_delivery(beat, is_narration)
             try:
                 audio = speak_beat(beat["text"], f"{prefix}_{idx}", voice, rate, pitch, emotion=str(beat.get("emotion", "")),
-                                   whisper=(beat.get("delivery") == "whisper"), dialogue=not is_narration)
+                                   whisper=(beat.get("delivery") == "whisper"), dialogue=not is_narration, synth=synthesize_voiceover)
             except Exception as e:                              # the expressive read is an upgrade, never a risk: fall back to a plain read
                 log.warning("Expressive read of beat %s failed (%s) — plain read instead", idx, e)
                 audio = synthesize_voiceover(beat["text"], f"{prefix}_{idx}.mp3", voice=voice, rate=rate, pitch=pitch)

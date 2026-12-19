@@ -31,3 +31,6 @@ YouTube Studio -> Content -> Shorts -> open the Short -> Edit -> Related video -
 - [ ] https://youtu.be/6944rW1eSYU -> https://youtu.be/RqkXA_4v0qA (The Echo Tapes, Final Part)
 - [ ] https://youtu.be/OFN4htlZFGc -> https://youtu.be/MH7RFvncU-U (The Blackwood Footage, Part 1)
 - [ ] https://youtu.be/QmdaTkyMjxU -> https://youtu.be/MH7RFvncU-U (The Blackwood Footage, Part 1)
+- [ ] https://youtu.be/PmPKEjk5B3Y -> https://youtu.be/1l9dLTnw5bY (The Whispers of Oak Street, Part 1)
+- [ ] https://youtu.be/j95tnSKhNKM -> https://youtu.be/1l9dLTnw5bY (The Whispers of Oak Street, Part 1)
+- [ ] https://youtu.be/Hx-9U_Hp2CE -> https://youtu.be/1l9dLTnw5bY (The Whispers of Oak Street, Part 1)

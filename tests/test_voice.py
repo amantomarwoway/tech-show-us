@@ -126,6 +126,30 @@ class AudioTests(unittest.TestCase):
         with mock.patch.object(va, "VOICE_ACTOR", False), mock.patch.object(va, "synthesize_voiceover", return_value=Path("plain.mp3")) as s:
             self.assertEqual(va.speak_beat("A line.", "x3", None, "+0%", "+0Hz"), Path("plain.mp3")); s.assert_called_once()
 
+    def test_the_pipeline_hands_its_own_synthesis_function_to_the_voice_actor(self):
+        """One door to the speech service: a test (or a future change) that replaces story_pipeline.synthesize_voiceover replaces it for the
+        phrase-level voice too. On the GitHub runner edge-tts is installed and the internet is up — without this a test that faked only the
+        pipeline's function silently called Microsoft for real (and the pre-flight took 4.5 minutes and failed two tests)."""
+        import src.story_pipeline as sp
+        seen = []
+        def mine(text, name, voice=None, rate="+0%", pitch="+0Hz"):
+            seen.append(name); return tone(self.tmp / name.replace(".mp3", ".wav"), 0.3)
+        beat = {"type": "narration", "speaker": "narrator", "text": "One line. Another line.", "emotion": "calm", "visual_description": "v"}
+        with mock.patch.object(va, "synthesize_voiceover", side_effect=AssertionError("the actor must use the injected function")), \
+                mock.patch.object(sp, "synthesize_voiceover", side_effect=mine), mock.patch.object(sp, "TEMP_DIR", self.tmp), \
+                mock.patch.object(sp, "get_audio_duration_sec", return_value=1.0), mock.patch.object(sp, "_to_exact_wav", side_effect=lambda p, *a, **k: p), \
+                mock.patch.object(sp, "align_words", return_value=[]):
+            items = sp._synthesize_items([beat], {})
+        self.assertEqual(len(items), 1); self.assertTrue(seen and all(n.startswith("story_beat_1_p") for n in seen), seen)
+
+    def test_speech_service_network_is_blocked_in_tests(self):
+        try:
+            import edge_tts
+        except ImportError:
+            self.skipTest("edge-tts is not installed here")
+        with self.assertRaises(ConnectionError):
+            edge_tts.Communicate.save(None, "x.mp3")
+
     def test_a_whisper_keeps_its_length_is_breathier_stays_clear_and_crossfades_at_the_edges(self):
         src = tone(self.tmp / "voice.wav", 2.0)
         out = va.whisperize(src, self.tmp / "whisper.wav")

@@ -11,3 +11,15 @@ def _blocked(self, method, url, *args, **kwargs):
 
 
 requests.sessions.Session.request = _blocked
+
+
+def _no_speech_service(*args, **kwargs):
+    raise ConnectionError("unit tests never touch the network (Edge TTS)")
+
+
+try:                                            # edge-tts speaks over a websocket (aiohttp), which the requests guard above does not see.
+    import edge_tts                             # On the GitHub runner it IS installed and the internet IS reachable: without this, a test
+    edge_tts.Communicate.save = _no_speech_service        # that forgot to fake the voice would call Microsoft for real (slow and flaky).
+    edge_tts.Communicate.stream = _no_speech_service
+except ImportError:
+    pass

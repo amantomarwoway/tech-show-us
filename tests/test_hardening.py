@@ -404,7 +404,7 @@ class PipelineChaosTest(unittest.TestCase):
         story = {"title": "Chaos Story", "characters": [{"name": "Sarah", "gender": "female"}], "beats": beats}
 
         def tts(text, name, voice=None, rate="+0%", pitch="+0Hz"):
-            if "Beat 2 " in text:
+            if "Beat 2 " in text or "Beat two " in text:                 # (numbers are spoken as words before synthesis)
                 raise RuntimeError("TTS service down for this beat")
             dest = tmp / name
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=250:duration=1.6", "-c:a", "libmp3lame", str(dest)], check=True)

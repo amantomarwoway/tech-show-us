@@ -186,10 +186,13 @@ def whisperize(src: Path, out: Path) -> Path:
 
 
 def speak_beat(text: str, name: str, voice: str | None, rate: str, pitch: str, *, emotion: str = "", whisper: bool = False,
-               dialogue: bool = False) -> Path:
-    """One beat as a WAV (see the module docstring). Raises on any failure — the caller falls back to a plain read."""
+               dialogue: bool = False, synth=None) -> Path:
+    """One beat as a WAV (see the module docstring). `synth` is the single-pass synthesis function (the pipeline passes its own, so one
+    function is the only door to the speech service — and a test that replaces it replaces it for the phrase-level voice too).
+    Raises on any failure — the caller falls back to a plain read."""
+    synth = synth or synthesize_voiceover
     if not VOICE_ACTOR:
-        return synthesize_voiceover(text, f"{name}.mp3", voice=voice, rate=rate, pitch=pitch)
+        return synth(text, f"{name}.mp3", voice=voice, rate=rate, pitch=pitch)
     rng = random.Random(zlib.crc32(name.encode()))
     spoken = humanize(speak_numbers(text), emotion=emotion, dialogue=dialogue, rng=rng)
     units = split_phrases(spoken)
@@ -201,7 +204,7 @@ def speak_beat(text: str, name: str, voice: str | None, rate: str, pitch: str, *
     parts = []
     for i, u in enumerate(units):
         r, p = unit_prosody(u, base_r, base_p, rng, whisper=whisper)
-        synth = u["text"].rstrip("…—") + ("," if u["end"] in ("…", "—") else "")
-        parts.append(synthesize_voiceover(synth, f"{name}_p{i}.mp3", voice=voice, rate=r, pitch=p))
+        phrase = u["text"].rstrip("…—") + ("," if u["end"] in ("…", "—") else "")
+        parts.append(synth(phrase, f"{name}_p{i}.mp3", voice=voice, rate=r, pitch=p))
     out = join_units(parts, pause_plan(units, rng), TEMP_DIR / f"{name}.wav")
     return whisperize(out, TEMP_DIR / f"{name}_whisper.wav") if whisper else out

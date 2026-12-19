@@ -384,6 +384,29 @@ class WorkflowTests(unittest.TestCase):
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=root, env={**os.environ, "PYTHONPATH": str(root)})
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
 
+    def test_the_commit_step_stages_the_database_even_when_the_other_data_files_do_not_exist_yet(self):
+        """Production bug: `git add data/words.db data/end_screen_checklist.md ...` aborts with "fatal: pathspec did not match" when ONE path is
+        missing (a first run has no checklist) — and then the database was not committed either. The step now adds one path at a time."""
+        import yaml
+        root = Path(__file__).resolve().parent.parent
+        d = yaml.safe_load((root / ".github/workflows/run-story-bot.yml").read_text())
+        step = next(st for job in d["jobs"].values() for st in job["steps"] if st.get("name", "").startswith("Commit DB"))
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            sh = lambda cmd: subprocess.run(["bash", "-c", cmd], cwd=tmp, capture_output=True, text=True)
+            sh("git init -q . && git config user.email t@t && git config user.name t && mkdir -p data && echo db > data/words.db")
+            r = sh(step["run"])
+            files = sh("git show --name-only --pretty=format: HEAD").stdout.split()
+            self.assertEqual(files, ["data/words.db"], (files, r.stderr[-300:]))
+            self.assertNotIn("pathspec", r.stderr)            # (a push without a remote is expected to complain in this scratch repo)
+            (tmp / "data" / "community").mkdir(); (tmp / "data" / "community" / "V1.jpg").write_bytes(b"x"); (tmp / "data" / "end_screen_checklist.md").write_text("- [ ] a\n")
+            (tmp / "data" / "words.db").write_text("db2")
+            sh(step["run"])
+            files = set(sh("git show --name-only --pretty=format: HEAD").stdout.split())
+            self.assertEqual(files, {"data/words.db", "data/end_screen_checklist.md", "data/community/V1.jpg"})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_the_build_workflow_offers_make_public_and_passes_the_visibility_settings(self):
         import yaml
         root = Path(__file__).resolve().parent.parent

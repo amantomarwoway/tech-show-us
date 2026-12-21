@@ -1766,3 +1766,353 @@ The YouTube API cannot post to the Community tab, so each post is prepared here.
   What would you have done?
   
   Tell me in the comments, then watch Part 9 here: https://youtu.be/V81
+
+## Series 1 — Part 1 — https://youtu.be/V1
+
+- [ ] **IMAGE POST** — post on Thu 29 Oct (id 1)
+  
+  
+  Series 1 — Part 1 is out now: https://youtu.be/V1
+- [ ] **POLL** — post on Fri 30 Oct (id 2)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 31 Oct (id 3)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 1 here: https://youtu.be/V1
+
+## Series 2 — Part 1 — https://youtu.be/V5
+
+- [ ] **IMAGE POST** — post on Sat 31 Oct (id 4)
+  
+  
+  Series 2 — Part 1 is out now: https://youtu.be/V5
+- [ ] **POLL** — post on Sun 01 Nov (id 5)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 02 Nov (id 6)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 1 here: https://youtu.be/V5
+
+## Series 3 — Part 1 — https://youtu.be/V8
+
+- [ ] **IMAGE POST** — post on Mon 02 Nov (id 7)
+  
+  
+  Series 3 — Part 1 is out now: https://youtu.be/V8
+- [ ] **POLL** — post on Tue 03 Nov (id 8)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 04 Nov (id 9)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 1 here: https://youtu.be/V8
+
+## Series 1 — Part 2 — https://youtu.be/V11
+
+- [ ] **IMAGE POST** — post on Thu 05 Nov (id 10)
+  
+  
+  Series 1 — Part 2 is out now: https://youtu.be/V11
+- [ ] **POLL** — post on Fri 06 Nov (id 11)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 07 Nov (id 12)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 2 here: https://youtu.be/V11
+
+## Series 2 — Part 2 — https://youtu.be/V15
+
+- [ ] **IMAGE POST** — post on Sat 07 Nov (id 13)
+  
+  
+  Series 2 — Part 2 is out now: https://youtu.be/V15
+- [ ] **POLL** — post on Sun 08 Nov (id 14)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 09 Nov (id 15)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 2 here: https://youtu.be/V15
+
+## Series 3 — Final Part — https://youtu.be/V18
+
+- [ ] **IMAGE POST** — post on Mon 09 Nov (id 16)
+  
+  
+  Series 3 — Final Part is out now: https://youtu.be/V18
+- [ ] **POLL** — post on Tue 10 Nov (id 17)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 11 Nov (id 18)
+  What would you have done?
+  
+  Tell me in the comments, then watch Final Part here: https://youtu.be/V18
+
+## Series 1 — Part 3 — https://youtu.be/V21
+
+- [ ] **IMAGE POST** — post on Thu 12 Nov (id 19)
+  
+  
+  Series 1 — Part 3 is out now: https://youtu.be/V21
+- [ ] **POLL** — post on Fri 13 Nov (id 20)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 14 Nov (id 21)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 3 here: https://youtu.be/V21
+
+## Series 2 — Part 3 — https://youtu.be/V25
+
+- [ ] **IMAGE POST** — post on Sat 14 Nov (id 22)
+  
+  
+  Series 2 — Part 3 is out now: https://youtu.be/V25
+- [ ] **POLL** — post on Sun 15 Nov (id 23)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 16 Nov (id 24)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 3 here: https://youtu.be/V25
+
+## Series 4 — Part 1 — https://youtu.be/V28
+
+- [ ] **IMAGE POST** — post on Mon 16 Nov (id 25)
+  
+  
+  Series 4 — Part 1 is out now: https://youtu.be/V28
+- [ ] **POLL** — post on Tue 17 Nov (id 26)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 18 Nov (id 27)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 1 here: https://youtu.be/V28
+
+## Series 1 — Part 4 — https://youtu.be/V31
+
+- [ ] **IMAGE POST** — post on Thu 19 Nov (id 28)
+  
+  
+  Series 1 — Part 4 is out now: https://youtu.be/V31
+- [ ] **POLL** — post on Fri 20 Nov (id 29)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 21 Nov (id 30)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 4 here: https://youtu.be/V31
+
+## Series 2 — Part 4 — https://youtu.be/V35
+
+- [ ] **IMAGE POST** — post on Sat 21 Nov (id 31)
+  
+  
+  Series 2 — Part 4 is out now: https://youtu.be/V35
+- [ ] **POLL** — post on Sun 22 Nov (id 32)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 23 Nov (id 33)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 4 here: https://youtu.be/V35
+
+## Series 4 — Part 2 — https://youtu.be/V38
+
+- [ ] **IMAGE POST** — post on Mon 23 Nov (id 34)
+  
+  
+  Series 4 — Part 2 is out now: https://youtu.be/V38
+- [ ] **POLL** — post on Tue 24 Nov (id 35)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 25 Nov (id 36)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 2 here: https://youtu.be/V38
+
+## Series 1 — Part 5 — https://youtu.be/V41
+
+- [ ] **IMAGE POST** — post on Thu 26 Nov (id 37)
+  
+  
+  Series 1 — Part 5 is out now: https://youtu.be/V41
+- [ ] **POLL** — post on Fri 27 Nov (id 38)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 28 Nov (id 39)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 5 here: https://youtu.be/V41
+
+## Series 2 — Part 5 — https://youtu.be/V45
+
+- [ ] **IMAGE POST** — post on Sat 28 Nov (id 40)
+  
+  
+  Series 2 — Part 5 is out now: https://youtu.be/V45
+- [ ] **POLL** — post on Sun 29 Nov (id 41)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 30 Nov (id 42)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 5 here: https://youtu.be/V45
+
+## Series 4 — Part 3 — https://youtu.be/V48
+
+- [ ] **IMAGE POST** — post on Mon 30 Nov (id 43)
+  
+  
+  Series 4 — Part 3 is out now: https://youtu.be/V48
+- [ ] **POLL** — post on Tue 01 Dec (id 44)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 02 Dec (id 45)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 3 here: https://youtu.be/V48
+
+## Series 1 — Part 6 — https://youtu.be/V51
+
+- [ ] **IMAGE POST** — post on Thu 03 Dec (id 46)
+  
+  
+  Series 1 — Part 6 is out now: https://youtu.be/V51
+- [ ] **POLL** — post on Fri 04 Dec (id 47)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 05 Dec (id 48)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 6 here: https://youtu.be/V51
+
+## Series 2 — Part 6 — https://youtu.be/V55
+
+- [ ] **IMAGE POST** — post on Sat 05 Dec (id 49)
+  
+  
+  Series 2 — Part 6 is out now: https://youtu.be/V55
+- [ ] **POLL** — post on Sun 06 Dec (id 50)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 07 Dec (id 51)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 6 here: https://youtu.be/V55
+
+## Series 4 — Part 4 — https://youtu.be/V58
+
+- [ ] **IMAGE POST** — post on Mon 07 Dec (id 52)
+  
+  
+  Series 4 — Part 4 is out now: https://youtu.be/V58
+- [ ] **POLL** — post on Tue 08 Dec (id 53)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 09 Dec (id 54)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 4 here: https://youtu.be/V58
+
+## Series 1 — Part 7 — https://youtu.be/V61
+
+- [ ] **IMAGE POST** — post on Thu 10 Dec (id 55)
+  
+  
+  Series 1 — Part 7 is out now: https://youtu.be/V61
+- [ ] **POLL** — post on Fri 11 Dec (id 56)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 12 Dec (id 57)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 7 here: https://youtu.be/V61
+
+## Series 2 — Part 7 — https://youtu.be/V65
+
+- [ ] **IMAGE POST** — post on Sat 12 Dec (id 58)
+  
+  
+  Series 2 — Part 7 is out now: https://youtu.be/V65
+- [ ] **POLL** — post on Sun 13 Dec (id 59)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 14 Dec (id 60)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 7 here: https://youtu.be/V65
+
+## Series 4 — Part 5 — https://youtu.be/V68
+
+- [ ] **IMAGE POST** — post on Mon 14 Dec (id 61)
+  
+  
+  Series 4 — Part 5 is out now: https://youtu.be/V68
+- [ ] **POLL** — post on Tue 15 Dec (id 62)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 16 Dec (id 63)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 5 here: https://youtu.be/V68
+
+## Series 1 — Part 8 — https://youtu.be/V71
+
+- [ ] **IMAGE POST** — post on Thu 17 Dec (id 64)
+  
+  
+  Series 1 — Part 8 is out now: https://youtu.be/V71
+- [ ] **POLL** — post on Fri 18 Dec (id 65)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 19 Dec (id 66)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 8 here: https://youtu.be/V71
+
+## Series 2 — Part 8 — https://youtu.be/V75
+
+- [ ] **IMAGE POST** — post on Sat 19 Dec (id 67)
+  
+  
+  Series 2 — Part 8 is out now: https://youtu.be/V75
+- [ ] **POLL** — post on Sun 20 Dec (id 68)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Mon 21 Dec (id 69)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 8 here: https://youtu.be/V75
+
+## Series 4 — Part 6 — https://youtu.be/V78
+
+- [ ] **IMAGE POST** — post on Mon 21 Dec (id 70)
+  
+  
+  Series 4 — Part 6 is out now: https://youtu.be/V78
+- [ ] **POLL** — post on Tue 22 Dec (id 71)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Wed 23 Dec (id 72)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 6 here: https://youtu.be/V78
+
+## Series 1 — Part 9 — https://youtu.be/V81
+
+- [ ] **IMAGE POST** — post on Thu 24 Dec (id 73)
+  
+  
+  Series 1 — Part 9 is out now: https://youtu.be/V81
+- [ ] **POLL** — post on Fri 25 Dec (id 74)
+  What would you have done?
+  Options: I'd run | I'd investigate | I'd call the police
+- [ ] **QUESTION POST** — post on Sat 26 Dec (id 75)
+  What would you have done?
+  
+  Tell me in the comments, then watch Part 9 here: https://youtu.be/V81

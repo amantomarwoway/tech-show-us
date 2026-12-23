@@ -34,3 +34,5 @@ YouTube Studio -> Content -> Shorts -> open the Short -> Edit -> Related video -
 - [ ] https://youtu.be/PmPKEjk5B3Y -> https://youtu.be/1l9dLTnw5bY (The Whispers of Oak Street, Part 1)
 - [ ] https://youtu.be/j95tnSKhNKM -> https://youtu.be/1l9dLTnw5bY (The Whispers of Oak Street, Part 1)
 - [ ] https://youtu.be/Hx-9U_Hp2CE -> https://youtu.be/1l9dLTnw5bY (The Whispers of Oak Street, Part 1)
+- [ ] https://youtu.be/uy2ETYJqJIw -> https://youtu.be/Y3Ty1wz0HFY (The Cold Below, Part 1)
+- [ ] https://youtu.be/MzRjRtrI_xo -> https://youtu.be/Y3Ty1wz0HFY (The Cold Below, Part 1)

@@ -40,3 +40,5 @@ YouTube Studio -> Content -> Shorts -> open the Short -> Edit -> Related video -
 - [ ] https://youtu.be/AZpyf-GNuqw -> https://youtu.be/jFrZLXfF7FQ (The Blackwood Footage, Final Part)
 - [ ] https://youtu.be/bYbScCmUcng -> https://youtu.be/hW3WJeMTUHo (The Cold Below, Part 2)
 - [ ] https://youtu.be/9BGgWSgp1YY -> https://youtu.be/hW3WJeMTUHo (The Cold Below, Part 2)
+- [ ] https://youtu.be/I9B2jYQEy8Q -> https://youtu.be/vi130zq9IlM (The Midnight Meter, Part 1)
+- [ ] https://youtu.be/zRfrfaIGKgU -> https://youtu.be/vi130zq9IlM (The Midnight Meter, Part 1)
